@@ -7,16 +7,39 @@
 #include <functional>
 #include <utility>
 #include <exception>
+#include <cstdlib>
+#include <stdexcept>
+#include <string>
 #include <muduo/net/EventLoop.h>
+namespace {
+// 线程与队列均有上限，避免配置错误造成资源耗尽。
+std::size_t configuredSize(const char* name, std::size_t fallback, std::size_t maximum) {
+    const char* value = std::getenv(name);
+    if (!value || !*value) return fallback;
+    const std::string text(value);
+    if (text.find_first_not_of("0123456789") != std::string::npos)
+        throw std::invalid_argument(std::string("invalid ") + name);
+    std::size_t number = 0;
+    for (char digit : text) {
+        const auto d = static_cast<std::size_t>(digit - '0');
+        if (number > (maximum - d) / 10) throw std::invalid_argument(std::string("invalid ") + name);
+        number = number * 10 + d;
+    }
+    if (number == 0 || number > maximum) throw std::invalid_argument(std::string("invalid ") + name);
+    return number;
+}
+}
+
 // Muduo 的 2 个 I/O 线程
 //     负责连接、收发数据、解析请求
 //               ↓ 提交任务
-// 你的 TaskExecutor 的 4 个业务线程
+// TaskExecutor 的业务线程（数量可配置）
 //     负责中间件、路由和业务处理
 HttpServer::HttpServer(
     muduo::net::EventLoop* loop,
     unsigned short port
-):executor_(4,32)//4个工作线程，32个排队任务
+):executor_(configuredSize("AI_HTTP_WORKERS", 16, 128),
+           configuredSize("AI_HTTP_QUEUE_LIMIT", 128, 4096))
  ,server_(
     loop,
     muduo::net::InetAddress("127.0.0.1",port),

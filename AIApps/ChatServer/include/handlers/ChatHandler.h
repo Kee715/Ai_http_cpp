@@ -6,8 +6,13 @@
 #include "ai/ModelSettingsStore.h"
 #include "tools/ToolRegistry.h"
 
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+
 class ChatHandler{
 public:
+    explicit ChatHandler(std::mutex& stateMutex) : stateMutex_(stateMutex) {}
 
     HttpResponse createSession(const HttpRequest& request,const std::string& username);
 
@@ -29,6 +34,12 @@ public:
     HttpResponse clearCustomModel(const HttpRequest&, const std::string& username);
     
 private:
+    // 取得单会话互斥量，弱引用避免已完成会话的锁永久占用内存。
+    std::shared_ptr<std::mutex> sessionMutex(const std::string& id);
+    std::mutex& stateMutex_;
+    std::mutex sessionLocksMutex_;
+    std::unordered_map<std::string, std::weak_ptr<std::mutex>> sessionLocks_;
+
     ChatSessionManager sessions_;
 
     ModelSettingsStore modelSettings_;

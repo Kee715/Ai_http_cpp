@@ -39,6 +39,6 @@ private:
     std::mutex chatMutex_;//保护会话和聊天历史状态
 
     AuthHandler authHandler_;
-    ChatHandler chatHandler_;//确保多次请求可以访问同一份历史数据。
+    ChatHandler chatHandler_{chatMutex_};//共享状态短锁与按会话锁分离。
     HttpServer httpServer_;
 };

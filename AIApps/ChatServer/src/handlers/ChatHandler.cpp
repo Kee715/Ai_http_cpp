@@ -271,6 +271,21 @@ HttpResponse ChatHandler::listSessions(const HttpRequest& request,const std::str
     );
 }
 
+// 同一个会话的问答和清空操作必须串行，避免旧快照覆盖新消息。
+std::shared_ptr<std::mutex> ChatHandler::sessionMutex(const std::string& id) {
+    std::lock_guard<std::mutex> lock(sessionLocksMutex_);
+    if (sessionLocks_.size() >= 256) {
+        for (auto it = sessionLocks_.begin(); it != sessionLocks_.end();) {
+            if (it->second.expired()) it = sessionLocks_.erase(it);
+            else ++it;
+        }
+    }
+    auto& entry = sessionLocks_[id];
+    auto mutex = entry.lock();
+    if (!mutex) { mutex = std::make_shared<std::mutex>(); entry = mutex; }
+    return mutex;
+}
+
 HttpResponse ChatHandler::handle(
     const HttpRequest& request,const std::string& username
 //request.method  = "POST";
@@ -298,14 +313,19 @@ HttpResponse ChatHandler::handle(
         return invalidBody();
     }
 
-    auto* session = sessions_.find(sessionId,username);
-
-    if(!session){
-        return missingSession();
+    // 无效 ID 不进入锁表；具体范围和归属仍由会话管理器验证。
+    if (sessionId.size() > 20 || sessionId.front() == '0' ||
+        sessionId.find_first_not_of("0123456789") != std::string::npos) return missingSession();
+    const auto sessionGuard = sessionMutex(sessionId);
+    std::unique_lock<std::mutex> serial(*sessionGuard);
+    std::vector<ChatMessage> pending;
+    {
+        // 保护共享的会话容器；复制历史后立即释放，不持锁等待模型。
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        auto* session = sessions_.find(sessionId, username);
+        if (!session) return missingSession();
+        pending = session->messages;
     }
-
-    auto pending = session->messages;
-
     pending.push_back({"user",text});
 
     std::string answer;
@@ -323,23 +343,23 @@ HttpResponse ChatHandler::handle(
     } else {
         // 其他输入继续使用用户选择的模型策略。
         try {
-            std::string mode;
-
-            if (!modelSettings_.find(username, mode)) {
-                mode = envOr("AI_MODE", "mock");
-            }
-
             std::unique_ptr<ChatStrategy> strategy;
-            if (mode == "custom") {
-                UserModelConfig config;
-                try {
-                    if (!UserModelConfigStore::load(username, config))
-                        throw AIConfigError("custom model is not configured");
-                } catch (const AIConfigError&) { throw; }
-                  catch (const std::exception&) { throw AIConfigError("custom model config unavailable"); }
-                strategy = std::make_unique<DeepSeekChatStrategy>(config.apiKey, config.baseUrl, config.model, true);
-            } else {
-                strategy = ChatStrategyFactory::create(mode);
+            {
+                // 与设置接口共用短锁；复制出策略后不再占用共享锁。
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                std::string mode;
+                if (!modelSettings_.find(username, mode)) mode = envOr("AI_MODE", "mock");
+                if (mode == "custom") {
+                    UserModelConfig config;
+                    try {
+                        if (!UserModelConfigStore::load(username, config))
+                            throw AIConfigError("custom model is not configured");
+                    } catch (const AIConfigError&) { throw; }
+                      catch (const std::exception&) { throw AIConfigError("custom model config unavailable"); }
+                    strategy = std::make_unique<DeepSeekChatStrategy>(config.apiKey, config.baseUrl, config.model, true);
+                } else {
+                    strategy = ChatStrategyFactory::create(mode);
+                }
             }
             answer = strategy->ask(pending,tools_);
         } catch (const AIConfigError& error) {
@@ -374,8 +394,9 @@ HttpResponse ChatHandler::handle(
         boost::json::serialize(result)
     );
 
-     if (!sessions_.save(sessionId, username, pending)) {
-        return missingSession();
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        if (!sessions_.save(sessionId, username, pending)) return missingSession();
     }
 
     // 聊天保存成功后，按配置尝试发布事件。
@@ -443,11 +464,13 @@ HttpResponse ChatHandler::clear(const HttpRequest& request,const std::string& us
         return invalidBody();
     }
 
+    if (sessionId.size() > 20 || sessionId.front() == '0' ||
+        sessionId.find_first_not_of("0123456789") != std::string::npos) return missingSession();
+    const auto sessionGuard = sessionMutex(sessionId);
+    std::unique_lock<std::mutex> serial(*sessionGuard);
+    std::lock_guard<std::mutex> lock(stateMutex_);
     auto* session = sessions_.find(sessionId,username);
-
-     if (!session) {
-        return missingSession();
-    }
+    if (!session) return missingSession();
 
     if (!sessions_.save(sessionId, username, {})) {
         return missingSession();

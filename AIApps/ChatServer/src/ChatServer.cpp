@@ -210,8 +210,12 @@ HttpResponse ChatServer::guarded(
             };
         }
     }
-    std::lock_guard<std::mutex> lock(chatMutex_);
     try {
+        // 聊天和清空由处理器负责按会话串行，仅在访问共享数据时短暂持锁。
+        if (action == &ChatHandler::handle || action == &ChatHandler::clear) {
+            return (chatHandler_.*action)(request, username);
+        }
+        std::lock_guard<std::mutex> lock(chatMutex_);
         return (chatHandler_.*action)(request, username);
     }catch (const ModelSettingsError&) {
         return HttpResponse(
