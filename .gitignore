@@ -1,0 +1,6 @@
+# 用户模型密钥、构建结果及本地依赖。
+.model-config/
+.env
+.env.*
+.deps/
+build/

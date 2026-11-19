@@ -11,7 +11,8 @@ public:
     AIClient(
         std::string key,
         std::string url,
-        std::string model
+        std::string model,
+        bool custom = false
     );
 
     std::string ask(const std::vector<ChatMessage>& history,const ToolRegistry& tools) const;
@@ -19,4 +20,5 @@ private:
     std::string key_;
     std::string url_;
     std::string model_;
+    bool custom_ = false;
 };

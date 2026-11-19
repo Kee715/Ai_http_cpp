@@ -21,7 +21,7 @@ std::string userStoreMode() {
  * 检查当前支持的个人模型模式。
  */
 bool validMode(const std::string& mode) {
-    return mode == "mock" || mode == "deepseek";
+    return mode == "mock" || mode == "deepseek" || mode == "custom";
 }
 }//namespace
 

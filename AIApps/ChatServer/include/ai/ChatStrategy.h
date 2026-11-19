@@ -31,11 +31,12 @@ public:
 
 class DeepSeekChatStrategy final : public ChatStrategy{
 public:
-    DeepSeekChatStrategy(std::string key,std::string url,std::string model);
+    DeepSeekChatStrategy(std::string key,std::string url,std::string model, bool custom = false);
 
     std::string ask(const std::vector<ChatMessage>& history,const ToolRegistry& tools)const override;
 private:
     std::string key_;
     std::string url_;
     std::string model_;
+    bool custom_ = false;
 };

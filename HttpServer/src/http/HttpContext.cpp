@@ -43,14 +43,14 @@ bool HttpContext::parseRequestLine(
     std::istringstream input(line);//把一行请求行放到输入流里
     std::string extra;
 
-    return static_cast<bool>(//按照空行分隔请求行的三个部分，分别是 method、path、version
-        input>>
-        request_.method>>
-        request_.path>>
-        request_.version
-    )&&
-    !(input>>extra)&&//没用额外信息
-    request_.version =="HTTP/1.1";//只支持 HTTP/1.1
+    if (!(input >> request_.method >> request_.path >> request_.version) ||
+        (input >> extra) || request_.version != "HTTP/1.1") return false;
+    const auto mark = request_.path.find('?');
+    if (mark != std::string::npos) {
+        request_.query = request_.path.substr(mark + 1);
+        request_.path.resize(mark);
+    }
+    return !request_.path.empty() && request_.path.front() == '/';
 }
 
 bool HttpContext::parseHeader(

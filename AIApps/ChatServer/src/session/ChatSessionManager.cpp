@@ -1,5 +1,10 @@
 #include "session/ChatSessionManager.h"
 #include "storage/DbConnectionPool.h"
+#include "messaging/ChatEventPublisher.h"
+
+#include <boost/json.hpp>
+#include <openssl/rand.h>
+#include <iostream>
 
 #include <exception>
 
@@ -48,6 +53,42 @@ bool validId(const std::string& id){
     return true;
 }
 
+// 每个发件箱事件使用随机 ID，便于消费者重投时去重。
+std::string newEventId() {
+    unsigned char bytes[16];
+    if (RAND_bytes(bytes, sizeof bytes) != 1) throw ChatStorageError("event id unavailable");
+    constexpr char hex[] = "0123456789abcdef";
+    std::string id;
+    for (unsigned char b : bytes) { id += hex[b >> 4]; id += hex[b & 15]; }
+    return id;
+}
+
+std::string encodeMessages(const std::vector<ChatMessage>& messages) {
+    boost::json::array data;
+    for (const auto& message : messages)
+        data.push_back(boost::json::object{{"role", message.role}, {"content", message.content}});
+    auto result = boost::json::serialize(data);
+    if (result.size() > 8 * 1024 * 1024) throw ChatStorageError("chat history too large");
+    return result;
+}
+
+std::vector<ChatMessage> decodeMessages(const std::string& body) {
+    boost::system::error_code ec;
+    const auto value = boost::json::parse(body, ec);
+    if (ec || !value.is_array()) throw ChatStorageError("invalid chat snapshot");
+    std::vector<ChatMessage> messages;
+    for (const auto& item : value.as_array()) {
+        if (!item.is_object()) throw ChatStorageError("invalid chat snapshot");
+        const auto* role = item.as_object().if_contains("role");
+        const auto* content = item.as_object().if_contains("content");
+        if (!role || !role->is_string() || !content || !content->is_string() ||
+            (role->as_string() != "user" && role->as_string() != "assistant"))
+            throw ChatStorageError("invalid chat snapshot");
+        messages.push_back({std::string(role->as_string()), std::string(content->as_string())});
+    }
+    return messages;
+}
+
 bool owned (
     sql::Connection& conn,
     const std::string& id,
@@ -83,6 +124,10 @@ ChatSessionManager::ChatSessionManager() {
     }
 
     mysqlMode_ = mode == "mysql";
+    const auto async = envOr("AI_CHAT_ASYNC", "0");
+    if (async != "0" && async != "1") throw std::invalid_argument("invalid AI_CHAT_ASYNC");
+    asyncMode_ = async == "1";
+    if (asyncMode_ && !mysqlMode_) throw std::invalid_argument("async chat requires mysql chat storage");
 
     if (
         mysqlMode_ &&envOr("AI_USER_STORE", "memory") != "mysql") {
@@ -169,6 +214,19 @@ ChatSession* ChatSessionManager::find(const std::string& id,const std::string& o
             return nullptr;
         }
 
+        // 消费者尚未处理时，从最新发件箱快照读取，保证立即查看和重启后可读。
+        if (asyncMode_) {
+            std::unique_ptr<sql::PreparedStatement> pending(conn->prepareStatement(
+                "SELECT snapshot FROM chat_history_outbox WHERE session_id = ? AND username = ? "
+                "AND processed = 0 ORDER BY id DESC LIMIT 1"));
+            pending->setString(1, id);
+            pending->setString(2, owner);
+            std::unique_ptr<sql::ResultSet> row(pending->executeQuery());
+            if (row->next()) {
+                ChatSession session{id, owner, decodeMessages(std::string(row->getString("snapshot")))};
+                return &sessions_.insert_or_assign(id, std::move(session)).first->second;
+            }
+        }
         std::unique_ptr<sql::PreparedStatement> stmt(
             conn->prepareStatement(
                 "SELECT role, content "
@@ -273,6 +331,23 @@ bool ChatSessionManager::save(
         if (!owned(*conn, id, owner)) {
             conn->rollback();
             return false;
+        }
+
+        if (asyncMode_) {
+            // 事务先持久化待处理快照；MQ 只发送通知，失败后消费者仍可扫描恢复。
+            const auto eventId = newEventId();
+            const auto snapshot = encodeMessages(messages);
+            std::unique_ptr<sql::PreparedStatement> pending(conn->prepareStatement(
+                "INSERT INTO chat_history_outbox (event_id, username, session_id, snapshot) VALUES (?, ?, ?, ?)"));
+            pending->setString(1, eventId);
+            pending->setString(2, owner);
+            pending->setString(3, id);
+            pending->setString(4, snapshot);
+            pending->executeUpdate();
+            conn->commit();
+            try { ChatEventPublisher::publishHistory(eventId); }
+            catch (const std::exception&) { std::clog << "[chat-history] notification failed; outbox retained" << std::endl; }
+            return true;
         }
 
         std::unique_ptr<sql::PreparedStatement> erase(

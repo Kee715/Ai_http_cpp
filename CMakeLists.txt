@@ -7,6 +7,7 @@ find_package(Threads REQUIRED)
 find_package(Boost 1.75 REQUIRED)
 find_package(CURL REQUIRED)
 find_package(OpenSSL REQUIRED)
+find_path(NLOHMANN_JSON_INCLUDE_DIR nlohmann/json.hpp REQUIRED)
 
 set(
     SIMPLE_AMQP_ROOT
@@ -68,6 +69,21 @@ target_link_libraries(chat_events PUBLIC
     ${SIMPLE_AMQP_LIBRARY}
 )
 
+# 异步历史消费者：按顺序处理 MySQL 发件箱中的快照。
+add_executable(chat_history_consumer
+    AIApps/ChatServer/tools/chat_history_consumer.cpp
+    AIApps/ChatServer/src/storage/DbConnectionPool.cpp
+)
+target_include_directories(chat_history_consumer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/AIApps/ChatServer/include
+    ${MYSQLCPP_INCLUDE_DIR}
+    ${SIMPLE_AMQP_INCLUDE_DIR}
+    ${Boost_INCLUDE_DIRS}
+)
+target_link_libraries(chat_history_consumer PRIVATE
+    ${SIMPLE_AMQP_LIBRARY} ${MYSQLCPP_LIBRARY} Threads::Threads
+)
+
 # 独立消费者程序。
 add_executable(chat_event_consumer
     AIApps/ChatServer/tools/chat_event_consumer.cpp
@@ -121,8 +137,10 @@ add_executable(ai_http_server
     AIApps/ChatServer/src/ai/ChatStrategy.cpp
     AIApps/ChatServer/src/ai/ChatStrategyFactory.cpp
     AIApps/ChatServer/src/ai/ModelSettingsStore.cpp
+    AIApps/ChatServer/src/ai/UserModelConfig.cpp
     AIApps/ChatServer/src/tools/ToolRegistry.cpp
     AIApps/ChatServer/src/tools/McpWebSearch.cpp
+    AIApps/ChatServer/src/tools/BailianKnowledge.cpp
     AIApps/ChatServer/src/session/ChatSessionManager.cpp
     AIApps/ChatServer/src/auth/AuthHandler.cpp
     AIApps/ChatServer/src/handlers/StaticFileHandler.cpp
@@ -134,6 +152,7 @@ add_executable(ai_http_server
 target_include_directories(ai_http_server PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/AIApps/ChatServer/include
     ${MYSQLCPP_INCLUDE_DIR}
+    ${NLOHMANN_JSON_INCLUDE_DIR}
 )
 # 链接库文件
 target_link_libraries(ai_http_server PRIVATE
@@ -156,3 +175,10 @@ add_executable(replay_chat_event
 target_link_libraries(replay_chat_event PRIVATE
     chat_events
 )
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(router_test tests/router_test.cpp)
+    target_link_libraries(router_test PRIVATE http_framework)
+    add_test(NAME router_test COMMAND router_test)
+endif()

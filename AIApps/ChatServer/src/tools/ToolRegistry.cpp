@@ -1,5 +1,6 @@
 #include "tools/ToolRegistry.h"
 #include "tools/McpWebSearch.h"
+#include "tools/BailianKnowledge.h"
 
 #include <ctime>
 #include <stdexcept>
@@ -37,6 +38,11 @@ ToolRegistry::ToolRegistry(){
      // 配置了阿里云 MCP 地址和密钥时，才注册搜索工具。
     if (mcpSearchConfigured()) {
         registerTool("web_search", mcpWebSearch);
+        registerTool("mcp_discover", mcpDiscoverTools);
+        registerTool("mcp_call", mcpCallTool);
+    }
+    if (knowledgeSearchConfigured()) {
+        registerTool("knowledge_search", knowledgeSearch);
     }
 }
 

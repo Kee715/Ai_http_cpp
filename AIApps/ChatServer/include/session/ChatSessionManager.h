@@ -35,6 +35,7 @@ public:
 private:
 
     bool mysqlMode_ =false;
+    bool asyncMode_ = false;
 
     std::uint64_t nextId_ = 1;
     

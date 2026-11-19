@@ -26,3 +26,9 @@ input, button, select { padding: .5rem; margin: .25rem; }
 
 .model-settings p { margin: .5rem 0; }
 .model-settings small { color: #555; }
+
+#customModelPanel { margin-top: .75rem; }
+#customModelPanel summary { cursor: pointer; }
+#customModelPanel label { display: block; margin-top: .5rem; }
+#customModelPanel input { width: min(100%, 30rem); box-sizing: border-box; }
+#customStatus { overflow-wrap: anywhere; }

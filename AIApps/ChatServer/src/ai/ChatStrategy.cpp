@@ -21,15 +21,16 @@ std::string MockChatStrategy::ask(const std::vector<ChatMessage>& history,const 
     return "[模拟AI]收到你的消息" +history.back().content +"此前消息数： " +std::to_string(history.size() - 1);
 }
 
-DeepSeekChatStrategy::DeepSeekChatStrategy(std::string key,std::string url,std::string model)
+DeepSeekChatStrategy::DeepSeekChatStrategy(std::string key,std::string url,std::string model, bool custom)
     :key_(std::move(key))
     ,url_(std::move(url))
-    ,model_(std::move(model)){
+    ,model_(std::move(model))
+    ,custom_(custom){
 }
 
 std::string DeepSeekChatStrategy::ask(const std::vector<ChatMessage>& history,const ToolRegistry& tools)const{
     try{
-        AIClient client(key_,url_,model_);
+        AIClient client(key_,url_,model_,custom_);
 
         return client.ask(history,tools);
     }catch (const std::exception&){

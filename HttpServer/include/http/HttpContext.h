@@ -19,6 +19,10 @@ public:
 
     Result parse(muduo::net::Buffer* buffer);
 
+    // 一个连接只提交一次请求；再次收到的数据只清理，不重复分发。
+    bool handled() const { return handled_; }
+    void markHandled() { handled_ = true; }
+
     const HttpRequest& request()const{
         return request_;
     }
@@ -54,6 +58,7 @@ private:
     bool parseHeader(const std::string& line);//解析一行请求头
 
     State state_ = State::RequestLine;
+    bool handled_ = false;
 
     HttpRequest request_;
 

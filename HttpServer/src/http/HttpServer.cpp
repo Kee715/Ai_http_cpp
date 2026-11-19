@@ -80,6 +80,8 @@ void HttpServer::onMessage(
     muduo::Timestamp
 ) {
     if (!conn->connected()) {
+        // 响应关闭阶段忽略额外数据，避免输入缓冲区持续增长。
+        buffer->retrieveAll();
         return;
     }
 
@@ -100,6 +102,12 @@ void HttpServer::onMessage(
         return;
     }
 
+    if (context->handled()) {
+        // 响应之后可能收到客户端的额外数据；不要把它当成第二个请求。
+        buffer->retrieveAll();
+        return;
+    }
+
     const auto result = context->parse(buffer);
 
     if (result == HttpContext::Result::NeedMore) {
@@ -107,6 +115,8 @@ void HttpServer::onMessage(
     }
 
     if (result == HttpContext::Result::Error) {
+        context->markHandled();
+        buffer->retrieveAll();
         sendResponse(
             conn,
             HttpResponse(
@@ -122,7 +132,10 @@ void HttpServer::onMessage(
     // 请求解析完成后交给路由器。
     //const HttpResponse response = router_.route(context->request());
      // 当前框架仍然是一个连接处理一个请求。
-    // 请求已经完整，停止读取后续数据。
+    // 先标记，确保连接恢复读取后不会重复执行同一请求。
+    context->markHandled();
+    buffer->retrieveAll();
+    // 业务处理期间暂停读取，响应后重新监听对端关闭。
     conn->stopRead();
 
     // 请求属于连接上的 HttpContext。
@@ -156,6 +169,10 @@ void HttpServer::onMessage(
                     if (conn->connected()) {
                         conn->send(data);
                         conn->shutdown();
+                        // shutdown 只关闭写方向，仍需接收对端 FIN 以释放 socket。
+                        conn->startRead();
+                        // 对端迟迟不关闭时，避免连接永久占用描述符。
+                        conn->forceCloseWithDelay(10.0);
                     }
                 }
             );
@@ -184,4 +201,6 @@ void HttpServer::sendResponse(
 
     // 本批仍然是一条连接只处理一次请求。
     conn->shutdown();
+    conn->startRead();
+    conn->forceCloseWithDelay(10.0);
 }

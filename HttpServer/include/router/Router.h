@@ -7,25 +7,24 @@
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
-class Router{
+// 支持精确路由和 /users/:id 形式的路径参数。
+class Router {
 public:
     using Handler = std::function<HttpResponse(const HttpRequest&)>;
 
-    //注册路由
-    void addRoute(
-        const std::string& method,
-        const std::string& path,
-        Handler handler
-    );
-    //根据请求查找并执行处理函数,接收request，返回response
-    HttpResponse route(
-        const HttpRequest& request
-    )const;
+    // 动态参数按路径段匹配；精确路由优先于动态路由。
+    void addRoute(const std::string& method, const std::string& path, Handler handler);
+    HttpResponse route(const HttpRequest& request) const;
 
 private:
-    std::map<
-        std::pair<std::string,std::string>,
-        Handler
-    > routes_;
+    struct DynamicRoute {
+        std::string method;
+        std::string pattern;
+        std::vector<std::string> segments;
+        Handler handler;
+    };
+    std::map<std::pair<std::string, std::string>, Handler> routes_;
+    std::vector<DynamicRoute> dynamicRoutes_;
 };

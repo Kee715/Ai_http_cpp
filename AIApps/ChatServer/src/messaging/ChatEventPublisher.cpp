@@ -30,7 +30,9 @@ bool ChatEventPublisher::enabled(){//检查是否启动事件发布，没有配�
     return envOr("AI_MQ_ENABLED","0") == "1";
 }
 
-void ChatEventPublisher::publish(const std::string& eventJson){
+namespace {
+// 事件日志和聊天历史通知使用独立的队列。
+void publishTo(const std::string& queue, const std::string& eventJson){
     AmqpClient::Channel::OpenOpts options;
 
     options.host = envOr("AI_MQ_HOST","127.0.0.1");
@@ -44,7 +46,6 @@ void ChatEventPublisher::publish(const std::string& eventJson){
         envOr("AI_MQ_PASSWORD","guest")
     );
 
-    const auto queue = envOr("AI_MQ_QUEUE","ai_http_chat_events_v1");//读取队列名称
 
     auto channel = AmqpClient::Channel::Open(options);//打开连接和通道
 
@@ -67,4 +68,13 @@ void ChatEventPublisher::publish(const std::string& eventJson){
     );
 
 
+}
+} // namespace
+
+void ChatEventPublisher::publish(const std::string& eventJson) {
+    publishTo(envOr("AI_MQ_QUEUE", "ai_http_chat_events_v1"), eventJson);
+}
+
+void ChatEventPublisher::publishHistory(const std::string& eventId) {
+    publishTo(envOr("AI_MQ_HISTORY_QUEUE", "ai_http_chat_history_v1"), eventId);
 }

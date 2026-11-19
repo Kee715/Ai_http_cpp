@@ -429,6 +429,7 @@ CMakeFiles/ai_http_server.dir/AIApps/ChatServer/src/handlers/ChatHandler.cpp.o: 
  /usr/include/c++/13/bits/shared_ptr_atomic.h \
  /usr/include/c++/13/backward/auto_ptr.h \
  /usr/include/c++/13/pstl/glue_memory_defs.h \
+ /root/Ai_http_cpp/AIApps/ChatServer/include/ai/UserModelConfig.h \
  /root/Ai_http_cpp/AIApps/ChatServer/include/messaging/ChatEventPublisher.h \
  /usr/include/boost/json/src.hpp /usr/include/boost/json/impl/array.ipp \
  /usr/include/boost/container_hash/hash.hpp \

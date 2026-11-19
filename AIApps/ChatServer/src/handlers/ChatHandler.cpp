@@ -1,5 +1,6 @@
 #include "handlers/ChatHandler.h"
 #include "ai//ChatStrategyFactory.h"
+#include "ai/UserModelConfig.h"
 #include "messaging/ChatEventPublisher.h"
 
 #include <boost/json/src.hpp>
@@ -152,10 +153,18 @@ HttpResponse ChatHandler::setModelSettings(const HttpRequest& request,const std:
     std::string mode;
 
     if (ec ||!data.is_object() ||!stringField(data.as_object(), "mode", mode) ||
-        (mode != "default" &&mode != "mock" &&mode != "deepseek")) {
+        (mode != "default" &&mode != "mock" &&mode != "deepseek" &&mode != "custom")) {
         return invalidBody();
     }
 
+    if (mode == "custom") {
+        try {
+            UserModelConfig config;
+            if (!UserModelConfigStore::load(username, config)) return invalidBody();
+        } catch (const std::exception&) {
+            return HttpResponse(503, "Service Unavailable", R"({"error":"model config unavailable"})");
+        }
+    }
     if (mode == "default") {
         modelSettings_.clear(username);
     } else {
@@ -164,6 +173,58 @@ HttpResponse ChatHandler::setModelSettings(const HttpRequest& request,const std:
 
     // 返回更新后生效的设置。
     return getModelSettings(request, username);
+}
+
+// 自定义配置与模型选择分开保存，读取接口永不返回密钥。
+HttpResponse ChatHandler::getCustomModel(const HttpRequest&, const std::string& username) {
+    try {
+        UserModelConfig config;
+        const bool found = UserModelConfigStore::load(username, config);
+        boost::json::object body{{"configured", found}, {"baseUrl", found ? config.baseUrl : ""},
+                                 {"model", found ? config.model : ""}, {"hasKey", found}};
+        HttpResponse response(200, "OK", boost::json::serialize(body));
+        response.addHeader("Cache-Control", "no-store");
+        return response;
+    } catch (const std::exception&) {
+        return HttpResponse(503, "Service Unavailable", R"({"error":"model config unavailable"})");
+    }
+}
+
+HttpResponse ChatHandler::setCustomModel(const HttpRequest& request, const std::string& username) {
+    if (request.body.size() > 8192) return invalidBody();
+    boost::system::error_code ec;
+    const auto data = boost::json::parse(request.body, ec);
+    if (ec || !data.is_object()) return invalidBody();
+    const auto& object = data.as_object();
+    std::string url, model;
+    if (!stringField(object, "baseUrl", url) || !stringField(object, "model", model)) return invalidBody();
+    const auto* key = object.if_contains("apiKey");
+    if (!key || !key->is_string()) return invalidBody();
+    UserModelConfig config{url, model, std::string(key->as_string())};
+    try {
+        UserModelConfig existing;
+        const bool found = UserModelConfigStore::load(username, existing);
+        if (config.apiKey.empty()) {
+            if (!found || existing.baseUrl != config.baseUrl) return invalidBody();
+            config.apiKey = existing.apiKey;
+        }
+        UserModelConfigStore::save(username, config);
+        return getCustomModel(request, username);
+    } catch (const std::exception&) {
+        return HttpResponse(400, "Bad Request", R"({"error":"invalid or unavailable model config"})");
+    }
+}
+
+HttpResponse ChatHandler::clearCustomModel(const HttpRequest&, const std::string& username) {
+    try {
+        std::string mode;
+        // 先恢复默认模式，避免删除后仍指向不存在的配置。
+        if (modelSettings_.find(username, mode) && mode == "custom") modelSettings_.clear(username);
+        UserModelConfigStore::remove(username);
+        return HttpResponse(200, "OK", R"({"success":true})");
+    } catch (const std::exception&) {
+        return HttpResponse(503, "Service Unavailable", R"({"error":"model config unavailable"})");
+    }
 }
 
 HttpResponse ChatHandler::createSession(const HttpRequest& request,const std::string& username){//创建会话
@@ -268,9 +329,18 @@ HttpResponse ChatHandler::handle(
                 mode = envOr("AI_MODE", "mock");
             }
 
-            const auto strategy =
-                ChatStrategyFactory::create(mode);
-
+            std::unique_ptr<ChatStrategy> strategy;
+            if (mode == "custom") {
+                UserModelConfig config;
+                try {
+                    if (!UserModelConfigStore::load(username, config))
+                        throw AIConfigError("custom model is not configured");
+                } catch (const AIConfigError&) { throw; }
+                  catch (const std::exception&) { throw AIConfigError("custom model config unavailable"); }
+                strategy = std::make_unique<DeepSeekChatStrategy>(config.apiKey, config.baseUrl, config.model, true);
+            } else {
+                strategy = ChatStrategyFactory::create(mode);
+            }
             answer = strategy->ask(pending,tools_);
         } catch (const AIConfigError& error) {
             boost::json::object body;
