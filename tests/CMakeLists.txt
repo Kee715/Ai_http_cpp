@@ -1,3 +1,7 @@
+add_executable(http_request_test http_request_test.cpp)
+target_link_libraries(http_request_test PRIVATE http_framework)
+add_test(NAME http_request_test COMMAND http_request_test)
+
 add_executable(router_test router_test.cpp)
 target_link_libraries(router_test PRIVATE http_framework)
 add_test(NAME router_test COMMAND router_test)

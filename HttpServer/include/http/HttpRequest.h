@@ -1,22 +1,46 @@
 #pragma once
 
-#include<string>
-#include<unordered_map>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
-struct HttpRequest{
-    std::string method;
-    std::string path;
-    std::string version;
+// HttpContext 填写请求，Router 在匹配成功的副本上补充路径参数。
+class HttpRequest {
+public:
+    using Fields = std::unordered_map<std::string, std::string>;
 
-    std::unordered_map<std::string, std::string> pathParams;//从路由规则键值对。路由路径：参数名
-    std::string query; //路径问号之后的参数
+    const std::string& method() const { return method_; }
+    const std::string& path() const { return path_; }
+    const std::string& version() const { return version_; }
+    const std::string& query() const { return query_; } // 问号之后的原始查询字符串
+    const std::string& body() const { return body_; }
+    const Fields& pathParams() const { return pathParams_; } // 参数名 → 路径中的值
+    const Fields& headers() const { return headers_; }
 
-    std::unordered_map<std::string,std::string> headers;
+    // 请求头名称忽略大小写，Cookie 名称区分大小写。缺失时返回空字符串。
+    const std::string& getHeader(const std::string& name) const;
+    const std::string& getCookie(const std::string& name) const;
 
-    std::string body;
+    // 预检请求声明的头名称。未指定时列表为空，格式错误时为 nullopt。
+    const std::optional<std::vector<std::string>>& requestedHeaderNames() const {
+        return requestedHeaderNames_;
+    }
 
-    // POST /chat/send?42 HTTP/1.1
-    // Content-Length: 16
+private:
+    friend class HttpContext;
+    friend class Router;
+    HttpRequest() = default;
 
-    // {"question":"x"}
+    void storeHeader(std::string name, std::string value);
+
+    std::string method_;
+    std::string path_;
+    std::string version_;
+    std::string query_;
+    std::string body_;
+    Fields pathParams_;
+    Fields headers_;
+    Fields cookies_;
+    std::optional<std::vector<std::string>> requestedHeaderNames_{std::in_place};
 };

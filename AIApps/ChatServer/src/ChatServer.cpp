@@ -3,7 +3,6 @@
 #include "middleware/RequestLogMiddleware.h"
 #include "middleware/CorsMiddleware.h"
 
-#include <boost/json.hpp>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
@@ -161,10 +160,7 @@ ChatServer::ChatServer(
     // 动态路由示例：按路径参数查询当前用户的会话历史。
     httpServer_.addRoute("GET", "/chat/sessions/:sessionId/history",
         [this](const HttpRequest& request) {
-            HttpRequest adapted = request;
-            adapted.body = boost::json::serialize(
-                boost::json::object{{"sessionId", request.pathParams.at("sessionId")}});
-            return guarded(adapted, &ChatHandler::history);
+            return guarded(request, &ChatHandler::history);
         });
 
     // 清空指定聊天历史。

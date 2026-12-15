@@ -97,7 +97,8 @@ flowchart LR
 ```
 
 - **网络层**：Muduo 负责 TCP 连接和事件循环。当前配置两个 I/O 线程；`TaskExecutor` 默认使用 16 个工作线程和容量为 128 的等待队列，可通过环境变量调整；队列满时返回 `503`。
-- **解析层**：[HttpContext](HttpServer/src/http/HttpContext.cpp) 逐步解析请求行、请求头和请求正文，处理分段到达的数据；请求头和正文有大小限制。
+- **解析层**：[HttpContext](HttpServer/src/http/HttpContext.cpp) 逐步解析请求行、请求头和请求正文。请求行和请求头共用 8192 字节上限，正文上限为 65536 字节。解析完成后通过 `context.request()` 读取请求。
+- **请求数据**：[HttpRequest](HttpServer/include/http/HttpRequest.h) 对业务代码提供只读接口。请求头名称统一为小写，值去掉两端的空格和制表符。`getHeader("Origin")` 忽略头名称大小写，`getCookie("auth_session")` 按区分大小写的名称取值。`body()` 保留原始正文字节，JSON 字段由业务层解析。
 - **响应层**：[HttpResponse](HttpServer/src/http/HttpResponse.cpp) 生成状态行、响应头和正文。
 - **连接回收**：当前一条连接处理一个请求。处理期间暂停读取，响应后重新监听对端关闭；对端未关闭时，代码设置 10 秒后的强制关闭。这个期限也可能影响极慢的客户端。
 
@@ -109,12 +110,12 @@ flowchart LR
 
 ```cpp
 router.addRoute("GET", "/users/:id", [](const HttpRequest& request) {
-    const auto& id = request.pathParams.at("id");
+    const auto& id = request.pathParams().at("id");
     return HttpResponse(200, "OK", id);
 });
 ```
 
-精确路由优先；相同方法下匹配结构相同的动态路由不能重复注册。路径参数保留 URL 编码形式。解析器将原始查询字符串保存在 `request.query`，不自动拆分为参数表。应用中已有登录保护的动态路由 `GET /chat/sessions/:sessionId/history`。
+精确路由优先；相同方法下匹配结构相同的动态路由不能重复注册。路径参数保留 URL 编码形式。通过 `request.query()` 读取问号后的原始查询字符串。动态路由 `GET /chat/sessions/:sessionId/history` 从路径参数读取会话 ID，`POST /chat/history` 从 JSON 正文读取。
 
 [MiddlewareChain](HttpServer/src/middleware/MiddlewareChain.cpp) 按注册顺序执行 `before`，路由完成后按逆序执行 `after`。已有请求日志和 CORS 中间件；CORS 默认不开放，可通过 `CORS_ALLOWED_ORIGIN` 指定一个允许的来源。
 

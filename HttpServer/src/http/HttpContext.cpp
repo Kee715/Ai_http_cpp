@@ -1,27 +1,24 @@
 #include "http/HttpContext.h"
+#include "HttpSyntax.h"
 
-#include <algorithm>
-#include <cctype>
-#include <sstream>
+#include <charconv>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
 
-namespace{
+namespace {
 
 constexpr std::size_t maxHeader = 8192;
 constexpr std::size_t maxBody = 65536;
 
-std::string lower(std::string text) {
-    std::transform(
-        text.begin(),
-        text.end(),
-        text.begin(),
-        [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        }
-    );
+} // namespace
 
-    return text;
+const HttpRequest& HttpContext::request() const {
+    if (state_ != State::Complete) {
+        throw std::logic_error("request is not complete");
+    }
+    return request_;
 }
-}//namespace
 
 HttpContext::Result HttpContext::fail(int status,const std::string& reason,const std::string& body){
     errorStatus_ = status;
@@ -33,73 +30,66 @@ HttpContext::Result HttpContext::fail(int status,const std::string& reason,const
     return Result::Error;
 }
 
-bool HttpContext::parseRequestLine(const std::string& line){
-    std::istringstream input(line);//把一行请求行放到输入流里
-    std::string extra;
+bool HttpContext::parseRequestLine(const std::string& line) {
+    const auto first = line.find(' ');
+    if (first == std::string::npos) return false;
+    const auto second = line.find(' ', first + 1);
+    if (second == std::string::npos) return false;
 
-    if (!(input >> request_.method >> request_.path >> request_.version) ||
-        (input >> extra) || request_.version != "HTTP/1.1") return false;
-    const auto mark = request_.path.find('?');
-    if (mark != std::string::npos) {
-        request_.query = request_.path.substr(mark + 1);//？之后的参数
-        request_.path.resize(mark);//？后面的截断
-    }
-    return !request_.path.empty() && request_.path.front() == '/';
-}
-
-bool HttpContext::parseHeader(const std::string& line){
-    const auto colon = line.find(':');
-
-    if(colon==std::string::npos || colon ==0){//找不到：
+    const std::string_view input(line);
+    const auto method = input.substr(0, first);
+    const auto target = input.substr(first + 1, second - first - 1);
+    const auto version = input.substr(second + 1);
+    if (!httpSyntax::isToken(method) || version != "HTTP/1.1" ||
+        target.empty() || target.front() != '/') {
         return false;
     }
-
-    const auto name = lower(line.substr(0,colon));
-
-    const auto value = line.substr(colon+1);
-
-    if(name =="transfer-encoding"){
-        return false;
+    for (unsigned char c : target) {
+        if (c <= 0x20 || c == 0x7f || c == '#') return false;
     }
 
-    if (name == "content-length") {
-        std::istringstream input(value);
-
-        std::string digits;
-        std::string extra;
-
-        input >> digits;
-
-        // 拒绝重复长度、空值和非数字值。
-        if (hasContentLength_ ||//已经读取过
-            digits.empty() ||//空值
-            (input >> extra) ||//存在额外信息
-            digits.find_first_not_of("0123456789") !=//存在非数字
-                std::string::npos) {
-            return false;
-        }
-
-        // 逐位转换，并在超过限制时立即停止。
-        for (char c : digits) {
-            contentLength_ =
-                contentLength_ * 10 +
-                static_cast<unsigned>(c - '0');
-
-            if (contentLength_ > maxBody) {
-                fail(413,"Payload Too Large",R"({"error":"body too large"})");
-                return false;
-            }
-        }
-
-        hasContentLength_ = true;
-    }
-
-    request_.headers[name] = value;//解析一行请求头，并且对content-length进行特殊处理，记录正文长度和是否已经读取过content-length
-
+    const auto mark = target.find('?');
+    request_.method_ = method;
+    request_.version_ = version;
+    request_.path_ = target.substr(0, mark);
+    if (mark != std::string_view::npos) request_.query_ = target.substr(mark + 1);
     return true;
 }
 
-//解析缓冲区中的数据,请求行和请求头的解析
+bool HttpContext::parseHeader(const std::string& line) {
+    const auto colon = line.find(':');
+    if (colon == std::string::npos) return false;
+
+    const std::string_view input(line);
+    const auto field = input.substr(0, colon);
+    if (!httpSyntax::isToken(field)) return false;
+
+    auto name = httpSyntax::lower(field);
+    const auto value = httpSyntax::trim(input.substr(colon + 1));
+    for (unsigned char c : value) {
+        if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
+    }
+
+    if (name == "transfer-encoding") return false;
+    if (name == "content-length") {
+        if (hasContentLength_ || value.empty() ||
+            value.find_first_not_of("0123456789") != std::string_view::npos) {
+            return false;
+        }
+        // 超出整数范围的纯数字也按正文过大处理。
+        const auto result = std::from_chars(value.data(), value.data() + value.size(), contentLength_);
+        if (result.ec == std::errc::result_out_of_range || contentLength_ > maxBody) {
+            fail(413, "Payload Too Large", R"({"error":"body too large"})");
+            return false;
+        }
+        hasContentLength_ = true;
+    }
+
+    request_.storeHeader(std::move(name), std::string(value));
+    return true;
+}
+
+// 按行解析请求行和请求头，随后按 Content-Length 读取原始正文。
 HttpContext::Result HttpContext::parse(muduo::net::Buffer* buffer){
      while (true) {
         if (state_ == State::Complete) {
@@ -117,7 +107,7 @@ HttpContext::Result HttpContext::parse(muduo::net::Buffer* buffer){
             }
 
 
-            request_.body = buffer->retrieveAsString(contentLength_);//解析请求体
+            request_.body_ = buffer->retrieveAsString(contentLength_);//解析请求体
             state_ = State::Complete;//解析完成
 
             continue;
@@ -154,7 +144,7 @@ HttpContext::Result HttpContext::parse(muduo::net::Buffer* buffer){
         } else if (line.empty()) {//请求头解析结束，表示下面要解析的是请求体
             // 空行表示请求头结束。
             //没找到 Content-Length
-            if (request_.method == "POST" && !hasContentLength_) {
+            if (request_.method() == "POST" && !hasContentLength_) {
                 return fail(411,"Length Required",R"({"error":"content length required"})");
             }
             state_ = State::Body;

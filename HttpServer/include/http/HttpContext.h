@@ -23,7 +23,8 @@ public:
     // 一个连接只提交一次请求；再次收到的数据只清理，不重复分发。
     bool handled() const { return handled_; }
     void markHandled() { handled_ = true; }
-    const HttpRequest& request()const{return request_;}
+    // 仅在 parse() 返回 Complete 后才能取得完整请求。
+    const HttpRequest& request() const;
     int errorStatus()const{return errorStatus_;}
     const std::string& errorReason() const{return errorReason_;}
     const std::string& errorBody()const{return errorBody_;}

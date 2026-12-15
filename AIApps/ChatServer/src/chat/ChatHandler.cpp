@@ -62,7 +62,7 @@ bool stringField(
     return true;
 }
 /**
- * 从请求正文读取 sessionId。
+ * 动态路由直接取路径参数，其他接口从 JSON 正文读取 sessionId。
  *
  * 正文不是合法 JSON 对象，或 sessionId 不合法时返回 false。
  */
@@ -70,9 +70,16 @@ bool readSessionId(
     const HttpRequest& request,
     std::string& sessionId
 ){
+    const auto& params = request.pathParams();
+    const auto it = params.find("sessionId");
+    if (it != params.end()) {
+        sessionId = it->second;
+        return !sessionId.empty();
+    }
+
     boost::system::error_code ec;
 
-    const auto data = boost::json::parse(request.body,ec);
+    const auto data = boost::json::parse(request.body(),ec);
 
     return !ec&&data.is_object()&&
             stringField(data.as_object(),"sessionId",sessionId);
@@ -176,9 +183,9 @@ HttpResponse ChatHandler::getCustomModel(const HttpRequest&, const std::string& 
 }
 
 HttpResponse ChatHandler::setCustomModel(const HttpRequest& request, const std::string& username) {
-    if (request.body.size() > 8192) return invalidBody();
+    if (request.body().size() > 8192) return invalidBody();
     boost::system::error_code ec;
-    const auto data = boost::json::parse(request.body, ec);
+    const auto data = boost::json::parse(request.body(), ec);
     if (ec || !data.is_object()) return invalidBody();
     try {
         std::lock_guard<std::mutex> lock(stateMutex_);
@@ -193,9 +200,9 @@ HttpResponse ChatHandler::setCustomModel(const HttpRequest& request, const std::
 }
 
 HttpResponse ChatHandler::discoverModels(const HttpRequest& request, const std::string& username) {
-    if (request.body.size() > 8192) return invalidBody();
+    if (request.body().size() > 8192) return invalidBody();
     boost::system::error_code error;
-    const auto data = boost::json::parse(request.body, error);
+    const auto data = boost::json::parse(request.body(), error);
     if (error || !data.is_object()) return invalidBody();
     UserModelConfig config;
     try {
@@ -334,7 +341,7 @@ HttpResponse ChatHandler::completeChat(const HttpRequest& request, const std::st
                                        const std::function<void(const std::string&)>& onTitle) {
      boost::system::error_code ec;
 
-    const auto data =boost::json::parse(request.body, ec);//请求解析为json
+    const auto data =boost::json::parse(request.body(), ec);//请求解析为json
 
     std::string sessionId;
     std::string text;

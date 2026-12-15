@@ -7,7 +7,6 @@
 #include <openssl/rand.h>
 
 #include <algorithm>
-#include <string_view>
 
 namespace{
 //浏览器收到后，会保存这个 Cookie。
@@ -20,7 +19,7 @@ bool credentials(
 ){
     boost::system::error_code ec;
 
-    const auto data = boost::json::parse(request.body,ec);
+    const auto data = boost::json::parse(request.body(),ec);
 
     if(ec||!data.is_object()){
         return false;
@@ -236,46 +235,11 @@ HttpResponse AuthHandler::login(const HttpRequest& request){
 
     return response;
 }
-// 提取token
-std::string AuthHandler::tokenFrom(const HttpRequest& request){
-    const auto it = request.headers.find("cookie");
-
-    if(it==request.headers.end()){
-        return {};
-    }
-    
-    std::string_view cookies(it->second);
-
-    while(!cookies.empty()){
-        const auto end = cookies.find(';');
-
-        auto item = cookies.substr(0,end);
-
-        const auto start = item.find_first_not_of(" \t");//去掉前面的空格和制表符
-
-        if(start!=std::string_view::npos){
-            item.remove_prefix(start);//跳过start个字符
-        }
-
-        constexpr std::string_view prefix = "auth_session=";
-
-        if(item.substr(0,prefix.size())==prefix){
-            return std::string(item.substr(prefix.size()));
-        }
-
-        if(end==std::string_view::npos){//没有auth_session=
-            break;
-        }
-        cookies.remove_prefix(end+1);
-    }
-    return {};
-}
-
 bool AuthHandler::authenticatedUser(
     const HttpRequest& request,
     std::string& username
 ){
-    const auto token = tokenFrom(request);
+    const auto& token = request.getCookie("auth_session");
 
     const auto it = sessions_.find(token);
 
@@ -313,7 +277,7 @@ HttpResponse AuthHandler::me(const HttpRequest& request){
 }
 
 HttpResponse AuthHandler::logout(const HttpRequest& request){
-     sessions_.erase(tokenFrom(request));
+     sessions_.erase(request.getCookie("auth_session"));
 
     HttpResponse response(
         200,

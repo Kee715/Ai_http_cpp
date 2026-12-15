@@ -3,6 +3,7 @@ find_library(MUDUO_NET muduo_net REQUIRED)
 find_library(MUDUO_BASE muduo_base REQUIRED)
 
 add_library(http_framework STATIC
+    src/http/HttpRequest.cpp
     src/http/HttpContext.cpp
     src/http/HttpResponse.cpp
     src/http/HttpServer.cpp

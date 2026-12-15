@@ -32,8 +32,6 @@ private:
         std::chrono::steady_clock::time_point expireAt;//单调时钟，判断过期时间
     };
 
-    static std::string tokenFrom(const HttpRequest& request);//提取登录令牌
-
     UserRepository users_;
 
     std::map<std::string,LoginSession>sessions_;//从随机令牌到登录会话

@@ -59,25 +59,29 @@ void Router::addRoute(const std::string& method, const std::string& path, Handle
 }
 
 HttpResponse Router::route(const HttpRequest& request) const {
-    const auto exact = routes_.find({request.method, request.path});
-    if (exact != routes_.end()) return exact->second(request);//静态路由存在，则进行路由
+    const auto exact = routes_.find({request.method(), request.path()});
+    if (exact != routes_.end()) return exact->second(request);//静态路由存在且不需要路径拆分，则进行路由
     
     std::vector<std::string> path;
-    try { path = segments(request.path); } catch (const std::invalid_argument&) {
-        return HttpResponse(404, "Not Found", R"({"error":"route not found"})");
+    try { path = segments(request.path()); } catch (const std::invalid_argument&) {//查看路径是否合法？且正常被拆
+        return HttpResponse(400, "Bad Request",R"({"error":"invalid request path"})");//路径不合法
     }
-    for (const auto& route : dynamicRoutes_) {
-        if (route.method != request.method || route.segments.size() != path.size()) continue;
+    for (const auto& route : dynamicRoutes_) {//查询动态路由
+        if (route.method != request.method() || route.segments.size() != path.size()) continue;//路径方法和路径数量必须一致。
         HttpRequest matched = request;
         bool ok = true;
-        for (std::size_t i = 0; i < path.size(); ++i) {
+        for (std::size_t i = 0; i < path.size(); ++i) {//逐段匹配
             const auto& segment = route.segments[i];
-            if (parameter(segment)) {
-                if (path[i].empty()) { ok = false; break; }
-                matched.pathParams[segment.substr(1)] = path[i];
-            } else if (segment != path[i]) { ok = false; break; }
+            if (parameter(segment)) {//如果提取路径参数成功，需要进行参数匹配。
+                if (path[i].empty()) { ok = false; break; }// 参数段为空，继续尝试下一条路由。
+                matched.pathParams_[segment.substr(1)] = path[i];//把 URL 中的实际值保存到请求对象的参数容器里。matched.pathParams_["id"] = "123";
+            } else if (segment != path[i]) { // 固定路径段不匹配
+                ok = false;
+                break;
+            }
         }
-        if (ok) return route.handler(matched);
+        if (ok)
+            return route.handler(matched);
     }
     return HttpResponse(404, "Not Found", R"({"error":"route not found"})");
 }

@@ -71,6 +71,8 @@ try:
     assert status == 200
     messages = result['messages']
     assert len(messages) == 80, '并发发送后消息数量不正确'
+    status, history, _ = request('GET', f'/chat/sessions/{sid}/history', cookie='theme=dark; ' + cookie)
+    assert status == 200 and history == result, '路径参数与请求体查询出的历史不一致'
     status, listed, _ = request('GET', '/chat/sessions', cookie=cookie)
     assert status == 200 and listed['sessionIds'] == [sid]
     assert listed['sessions'] == [{'id': sid, 'title': messages[0]['content']}]
