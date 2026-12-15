@@ -14,7 +14,7 @@ parser.add_argument('--server', default='./build/ai_http_server')
 parser.add_argument('--port', type=int, default=8080)
 args = parser.parse_args()
 env = os.environ.copy()
-env.update(AI_MODE='mock', AI_USER_STORE='memory', AI_CHAT_STORE='memory',
+env.update(AI_USER_STORE='memory', AI_CHAT_STORE='memory',
            AI_MQ_ENABLED='0', AI_CHAT_ASYNC='0')
 for name in ('MCP_SERVER_URL', 'DASHSCOPE_API_KEY', 'BAILIAN_RAG_URL', 'BAILIAN_RAG_INDEX_ID'):
     env.pop(name, None)

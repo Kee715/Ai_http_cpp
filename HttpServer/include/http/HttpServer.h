@@ -41,6 +41,7 @@ private:
         const muduo::net::TcpConnectionPtr& conn,
         const HttpResponse& response
     );
+    void sendStream(const muduo::net::TcpConnectionPtr& conn, const HttpResponse& response);
 
     TaskExecutor executor_;
     

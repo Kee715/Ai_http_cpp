@@ -1,15 +1,12 @@
 #include "ChatServer.h"
-#include "handlers/StaticFileHandler.h"
+#include "StaticFileHandler.h"
 #include "middleware/RequestLogMiddleware.h"
 #include "middleware/CorsMiddleware.h"
-#include "ai/ModelSettingsStore.h"
 
 #include <boost/json.hpp>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
-
-//static const std::string CHAT_RESOURCE_DIR= "${CMAKE_CURRENT_SOURCE_DIR}/AIApps/ChatServer/resource";
 
 ChatServer::ChatServer(
     muduo::net::EventLoop* loop,
@@ -49,6 +46,10 @@ ChatServer::ChatServer(
         return stylesheet.handle(request);
     }
 );
+    const StaticFileHandler markdown(resources + "/markdown-it.js", "text/javascript; charset=utf-8");
+    httpServer_.addRoute("GET", "/markdown-it.js", [markdown](const HttpRequest& request) {
+        return markdown.handle(request);
+    });
      // 查询当前登录用户的模型模式。
     httpServer_.addRoute(
         "GET",
@@ -61,17 +62,6 @@ ChatServer::ChatServer(
         }
     );
 
-    // 修改当前登录用户的模型模式。
-    httpServer_.addRoute(
-        "POST",
-        "/model/settings",
-        [this](const HttpRequest& request) {
-            return guarded(
-                request,
-                &ChatHandler::setModelSettings
-            );
-        }
-    );
     httpServer_.addRoute("GET", "/model/custom", [this](const HttpRequest& request) {
         return guarded(request, &ChatHandler::getCustomModel);
     });
@@ -80,6 +70,9 @@ ChatServer::ChatServer(
     });
     httpServer_.addRoute("POST", "/model/custom/clear", [this](const HttpRequest& request) {
         return guarded(request, &ChatHandler::clearCustomModel);
+    });
+    httpServer_.addRoute("POST", "/model/models", [this](const HttpRequest& request) {
+        return guarded(request, &ChatHandler::discoverModels);
     });
     // 注册用户。
     httpServer_.addRoute(
@@ -149,6 +142,12 @@ ChatServer::ChatServer(
             return guarded(request,&ChatHandler::handle);
         }
     );
+    httpServer_.addRoute("POST", "/chat/stream", [this](const HttpRequest& request) {
+        return guarded(request, &ChatHandler::stream);
+    });
+    httpServer_.addRoute("POST", "/chat/delete", [this](const HttpRequest& request) {
+        return guarded(request, &ChatHandler::remove);
+    });
      // 查询指定会话聊天历史。
     httpServer_.addRoute(
         "POST",
@@ -211,18 +210,7 @@ HttpResponse ChatServer::guarded(
         }
     }
     try {
-        // 聊天和清空由处理器负责按会话串行，仅在访问共享数据时短暂持锁。
-        if (action == &ChatHandler::handle || action == &ChatHandler::clear) {
-            return (chatHandler_.*action)(request, username);
-        }
-        std::lock_guard<std::mutex> lock(chatMutex_);
         return (chatHandler_.*action)(request, username);
-    }catch (const ModelSettingsError&) {
-        return HttpResponse(
-            503,
-            "Service Unavailable",
-            R"({"error":"model settings unavailable"})"
-        );
     } catch (const ChatStorageError&) {
         return HttpResponse(
             503,

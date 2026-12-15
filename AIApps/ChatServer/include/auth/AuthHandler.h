@@ -2,7 +2,7 @@
 
 #include "http/HttpRequest.h"
 #include "http/HttpResponse.h"
-#include "storage/UserRepository.h"
+#include "auth/UserRepository.h"
 
 #include <array>
 #include <chrono>

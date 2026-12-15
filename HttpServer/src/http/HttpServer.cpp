@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <charconv>
 #include <muduo/net/EventLoop.h>
 namespace {
 // 线程与队列均有上限，避免配置错误造成资源耗尽。
@@ -184,6 +185,10 @@ void HttpServer::onMessage(
                 // 保留默认的 500 响应。
             }
 
+            if (response.stream()) {
+                sendStream(conn, response);
+                return;
+            }
             const std::string data = response.serialize();
 
             // 回到连接所属的 I/O 线程发送响应。
@@ -214,6 +219,36 @@ void HttpServer::onMessage(
         );
     }
     
+}
+
+void HttpServer::sendStream(const muduo::net::TcpConnectionPtr& conn, const HttpResponse& response) {
+    auto* loop = conn->getLoop();
+    loop->queueInLoop([conn, headers = response.serialize()] {
+        if (!conn->connected()) return;
+        conn->send(headers);
+        conn->startRead();
+    });
+    bool completed = false;
+    try {
+        response.stream()([conn, loop](const std::string& data) {
+            if (data.empty()) return;
+            char size[2 * sizeof(std::size_t)];
+            const auto encoded = std::to_chars(size, size + sizeof(size), data.size(), 16);
+            std::string chunk(size, encoded.ptr);
+            chunk += "\r\n" + data + "\r\n";
+            loop->queueInLoop([conn, chunk = std::move(chunk)] {
+                if (conn->connected()) conn->send(chunk);
+            });
+        });
+        completed = true;
+    } catch (...) {
+    }
+    loop->queueInLoop([conn, completed] {
+        if (!conn->connected()) return;
+        if (completed) conn->send("0\r\n\r\n");
+        conn->shutdown();
+        conn->forceCloseWithDelay(10.0);
+    });
 }
 
 void HttpServer::sendResponse(

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "handlers/ChatHandler.h"
+#include "chat/ChatHandler.h"
 #include "http/HttpServer.h"
 #include "auth/AuthHandler.h"
 #include <mutex>
@@ -36,9 +36,7 @@ private:
     
     std::mutex authMutex_;//保护用户仓储和登录会话的状态
 
-    std::mutex chatMutex_;//保护会话和聊天历史状态
-
     AuthHandler authHandler_;
-    ChatHandler chatHandler_{chatMutex_};//共享状态短锁与按会话锁分离。
+    ChatHandler chatHandler_;
     HttpServer httpServer_;
 };

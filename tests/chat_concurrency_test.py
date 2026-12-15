@@ -7,14 +7,17 @@ import json
 import os
 import socket
 import subprocess
+import tempfile
 import time
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--server', default='./build/ai_http_server')
 parser.add_argument('--port', type=int, default=8080)
 args = parser.parse_args()
+model_directory = tempfile.TemporaryDirectory(prefix='ai-chat-concurrency-')
 env = os.environ.copy()
-env.update(AI_MODE='mock', AI_USER_STORE='memory', AI_CHAT_STORE='memory',
+env.update(AI_USER_STORE='memory', AI_CHAT_STORE='memory',
+           AI_MODEL_CONFIG_DIR=model_directory.name,
            AI_MQ_ENABLED='0', AI_CHAT_ASYNC='0', AI_HTTP_WORKERS='16', AI_HTTP_QUEUE_LIMIT='128')
 for key in ('MCP_SERVER_URL', 'DASHSCOPE_API_KEY', 'BAILIAN_RAG_URL', 'BAILIAN_RAG_INDEX_ID'):
     env.pop(key, None)
@@ -58,6 +61,7 @@ try:
     status, session, _ = request('POST', '/chat/sessions', {}, cookie)
     assert status == 200
     sid = session['sessionId']
+    assert session['title'] == '新对话'
     def send(i):
         return request('POST', '/chat/send', {'sessionId': sid, 'question': 'question-%02d' % i}, cookie)[0]
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
@@ -67,6 +71,9 @@ try:
     assert status == 200
     messages = result['messages']
     assert len(messages) == 80, '并发发送后消息数量不正确'
+    status, listed, _ = request('GET', '/chat/sessions', cookie=cookie)
+    assert status == 200 and listed['sessionIds'] == [sid]
+    assert listed['sessions'] == [{'id': sid, 'title': messages[0]['content']}]
     questions = set()
     for i in range(0, len(messages), 2):
         question, answer = messages[i:i+2]

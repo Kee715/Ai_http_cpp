@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/client">
+    <file>style.qss</file>
+  </qresource>
+</RCC>

@@ -4,3 +4,4 @@
 .env.*
 .deps/
 build/
+build-qt/

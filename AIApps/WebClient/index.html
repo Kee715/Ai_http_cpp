@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>AI Chat · 对话工作台</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="notice" class="toast" role="status" hidden></div>
+
+  <main id="auth" class="auth-shell">
+    <aside class="auth-brand">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">✦</span> AI CHAT</div>
+      <div class="brand-story">
+        <span class="eyebrow">A LITTLE SPACE FOR BIG IDEAS</span>
+        <h1>让想法，<br>有新的可能。</h1>
+        <p>一个安静的空间，<br>留给每一次提问、思考与灵感。</p>
+        <div class="brand-orbit" aria-hidden="true"><span>✦</span></div>
+      </div>
+      <span class="brand-footer">YOUR SPACE TO THINK</span>
+    </aside>
+    <section class="auth-main" aria-labelledby="authTitle">
+      <div class="auth-card">
+        <span class="eyebrow">WELCOME BACK</span>
+        <h2 id="authTitle">开始一段好对话</h2>
+        <p class="subtitle">登录后，你的会话将在桌面端与网页端同步。</p>
+        <form id="authForm">
+          <label for="username">用户名</label>
+          <input id="username" placeholder="3–32 位字母、数字或下划线" minlength="3" maxlength="32" autocomplete="username" required>
+          <label for="password">密码</label>
+          <input id="password" type="password" placeholder="请输入密码，至少 8 字节" autocomplete="current-password" required>
+          <button class="primary auth-submit" id="login" type="submit">登 录 <span aria-hidden="true">↗</span></button>
+          <button id="register" class="secondary" type="button">创建新账号</button>
+        </form>
+        <p class="auth-note">让每一次对话，都离想法更近一点。</p>
+      </div>
+    </section>
+  </main>
+
+  <main id="chat" class="chat-shell" hidden>
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">✦</span> AI CHAT</div>
+      <p class="sidebar-tagline">留一点空间，给新的想法。</p>
+      <button id="createSession" class="new-session" type="button"><span aria-hidden="true">＋</span> 新建对话</button>
+      <div class="sidebar-heading"><span>我的对话</span><span id="sessionCount">0</span></div>
+      <nav id="sessionList" aria-label="我的对话"></nav>
+      <div class="sidebar-bottom">
+        <span id="modelBadge" class="model-badge">准备就绪</span>
+        <button id="openSettings" class="settings-trigger" type="button"><span aria-hidden="true">⚙</span> API 与模型配置 <span aria-hidden="true">↗</span></button>
+        <div class="account">
+          <span class="avatar" id="userAvatar" aria-hidden="true">U</span>
+          <strong id="currentUser"></strong>
+          <button id="logout" type="button">退出</button>
+        </div>
+      </div>
+    </aside>
+    <section class="workspace" aria-label="聊天工作台">
+      <div id="conversation" class="conversation">
+        <div id="emptyState" class="empty-state">
+          <div class="hero-mark" aria-hidden="true">✦</div>
+          <span class="eyebrow">MAKE ROOM FOR A NEW IDEA</span>
+          <h2>今天，想聊些什么？</h2>
+          <p>整理思路、探索知识，或让一个灵感慢慢成形。</p>
+          <div class="starters">
+            <button type="button" data-prompt="帮我梳理一个新的想法"><span class="starter-icon" aria-hidden="true">◇</span><span><strong>梳理一个想法</strong><small>让零散的灵感逐渐清晰</small></span><span aria-hidden="true">↗</span></button>
+            <button type="button" data-prompt="解释一个复杂的概念"><span class="starter-icon" aria-hidden="true">◎</span><span><strong>探索一个概念</strong><small>把复杂的事情讲得简单</small></span><span aria-hidden="true">↗</span></button>
+            <button type="button" data-prompt="一起写一段更好的文字"><span class="starter-icon" aria-hidden="true">⌁</span><span><strong>打磨一段文字</strong><small>为表达找到恰好的方式</small></span><span aria-hidden="true">↗</span></button>
+          </div>
+        </div>
+        <div id="messages" class="messages" role="log" aria-label="聊天记录" aria-live="polite"></div>
+      </div>
+      <div class="composer-wrap">
+        <form id="chatForm" class="composer">
+          <label for="question" class="sr-only">消息内容</label>
+          <textarea id="question" placeholder="发送消息，开始你的思考…" rows="2" required></textarea>
+          <div class="composer-actions"><span>Enter 发送 <i>·</i> Shift + Enter 换行</span><button id="send" class="primary" type="submit">发送 <span aria-hidden="true">↑</span></button></div>
+        </form>
+        <p class="composer-note">AI 的回答仅供参考，重要信息请核实。</p>
+      </div>
+    </section>
+  </main>
+  <div id="sessionMenu" class="session-menu" role="menu" aria-label="对话操作" hidden>
+    <button id="deleteSession" type="button" role="menuitem">删除对话</button>
+  </div>
+
+  <dialog id="settingsDialog" aria-labelledby="settingsTitle" aria-describedby="settingsDescription">
+    <header class="dialog-header"><div><span class="eyebrow">PREFERENCES</span><h2 id="settingsTitle">API 与模型配置</h2></div><button id="closeSettings" class="icon-button" type="button" aria-label="关闭配置">×</button></header>
+    <p id="settingsDescription" class="subtitle">保存后使用选中的模型。未配置 API 时，自动使用模拟模式。</p>
+    <div id="settingsNotice" role="status" hidden></div>
+    <fieldset id="settingsFields">
+      <section class="settings-section">
+        <h3>自定义 API</h3><p class="field-note">填写连接信息后自动获取模型，也可手动填写模型 ID。</p>
+        <label for="protocol">API 协议</label><select id="protocol"><option value="openai_chat_completions">OpenAI Chat Completions</option><option value="anthropic_messages">Anthropic Messages</option></select>
+        <label for="customUrl">API 地址</label><input id="customUrl" type="url" placeholder="https://api.example.com/v1" maxlength="1000" autocomplete="off">
+        <label for="customKey">API Key</label><input id="customKey" type="password" placeholder="请输入密钥" autocomplete="off" maxlength="2048">
+        <label for="customName">模型</label><div class="model-row"><input id="customName" list="modelOptions" placeholder="选择模型或输入模型 ID" maxlength="200" autocomplete="off"><button id="fetchModels" type="button">↻ 获取</button></div><datalist id="modelOptions"></datalist>
+        <p class="field-note">密钥不会回显；地址和协议不变时，留空可保留已保存密钥。</p>
+        <p id="customStatus" class="field-note" role="status"></p>
+        <div class="custom-actions"><button id="clearCustom" class="danger" type="button">删除配置</button><button id="saveCustom" class="primary" type="button">保存并使用</button></div>
+      </section>
+      <footer class="dialog-footer"><span>设置适用于当前账号的所有对话</span><button id="refreshModel" type="button">刷新配置</button></footer>
+    </fieldset>
+  </dialog>
+
+<script src="/markdown-it.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const markdown = window.markdownit?.({html: false, breaks: true});
+if (markdown) markdown.disable('image');
+let authVersion = 0;
+let selectedSession = '';
+let sessionsSequence = 0;
+let historySequence = 0;
+let modelSequence = 0;
+let customSequence = 0;
+let modelsSequence = 0;
+let modelQueryTimer;
+let hasSavedKey = false;
+let sessions = [];
+let menuSessionId = '';
+let menuTrigger;
+let historySignature = '';
+let historyMessages = [];
+let pendingReply = null;
+let pendingRender = 0;
+let deletingSession = false;
+let syncing = false;
+let sending = false;
+let settingsBusy = false;
+let modelLoading = false;
+let noticeTimer;
+
+function notice(message) {
+  clearTimeout(noticeTimer);
+  $('notice').textContent = message;
+  $('notice').hidden = !message;
+  if (message) noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 6000);
+}
+
+function settingsNotice(message) {
+  $('settingsNotice').textContent = message;
+  $('settingsNotice').hidden = !message;
+}
+
+async function api(path, body) {
+  const version = authVersion;
+  const options = body === undefined ? {} : {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+  };
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) {
+    if (response.status === 401 && version === authVersion && !$('chat').hidden) {
+      showLogin();
+      notice('登录已过期，请重新登录');
+    }
+    throw new Error(data.error || `请求失败：${response.status}`);
+  }
+  return data;
+}
+
+function showUser(username) {
+  ++authVersion;
+  $('auth').hidden = true;
+  $('chat').hidden = false;
+  $('currentUser').textContent = username;
+  $('userAvatar').textContent = username.slice(0, 1).toUpperCase();
+  selectedSession = '';
+  sessions = [];
+  historySignature = '';
+  renderSessions();
+  renderHistory([]);
+  notice('');
+}
+
+function showLogin() {
+  ++authVersion;
+  ++sessionsSequence;
+  ++historySequence;
+  ++modelSequence;
+  ++customSequence;
+  ++modelsSequence;
+  clearTimeout(modelQueryTimer);
+  setSavedKey(false);
+  modelLoading = false;
+  renderModel('');
+  $('settingsDialog').close();
+  $('auth').hidden = false;
+  $('chat').hidden = true;
+  $('password').value = '';
+  $('customUrl').value = '';
+  $('customName').value = '';
+  $('customKey').value = '';
+  $('modelOptions').replaceChildren();
+  $('question').value = '';
+  selectedSession = '';
+  sessions = [];
+  historySignature = '';
+  syncing = false;
+  sending = false;
+  pendingReply = null;
+  deletingSession = false;
+  closeSessionMenu();
+  settingsBusy = false;
+  $('send').disabled = false;
+  $('createSession').disabled = false;
+  $('send').textContent = '发送 ↑';
+  $('settingsFields').disabled = false;
+  renderSessions();
+  renderHistory([]);
+}
+
+function renderSessions() {
+  closeSessionMenu();
+  $('sessionCount').textContent = sessions.length;
+  $('sessionList').replaceChildren();
+  if (!sessions.length) {
+    const hint = document.createElement('p');
+    hint.className = 'sessions-empty';
+    hint.textContent = '发送第一条消息，即可开始新对话。';
+    $('sessionList').append(hint);
+  }
+  for (const session of sessions) {
+    const {id} = session;
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'session-item';
+    item.setAttribute('aria-haspopup', 'menu');
+    item.classList.toggle('active', id === selectedSession);
+    if (id === selectedSession) item.setAttribute('aria-current', 'page');
+    const icon = document.createElement('span');
+    icon.textContent = '◌';
+    icon.setAttribute('aria-hidden', 'true');
+    const title = document.createElement('span');
+    title.textContent = displayedSessionTitle(session);
+    item.title = title.textContent;
+    item.append(icon, title);
+    item.onclick = async () => {
+      if (selectedSession === id) return;
+      selectedSession = id;
+      ++historySequence;
+      historySignature = '';
+      renderSessions();
+      renderHistory([]);
+      try { await loadHistory(); } catch (error) { notice(error.message); }
+    };
+    item.oncontextmenu = event => {
+      event.preventDefault();
+      const area = item.getBoundingClientRect();
+      openSessionMenu(id, item, event.clientX || area.left, event.clientY || area.bottom);
+    };
+    item.onkeydown = event => {
+      if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+      event.preventDefault();
+      const area = item.getBoundingClientRect();
+      openSessionMenu(id, item, area.left, area.bottom);
+    };
+    $('sessionList').append(item);
+  }
+}
+
+function displayedSessionTitle(session) {
+  return session.title || '新对话';
+}
+
+function updateSessionTitle(id, title) {
+  const session = sessions.find(item => item.id === id);
+  if (!session || typeof title !== 'string' || !title || session.title === title) return;
+  ++sessionsSequence;
+  session.title = title;
+  renderSessions();
+}
+
+function openSessionMenu(id, trigger, x, y) {
+  const menu = $('sessionMenu');
+  menuSessionId = id;
+  menuTrigger = trigger;
+  menu.hidden = false;
+  menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 4)) + 'px';
+  menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 4)) + 'px';
+  $('deleteSession').disabled = sending || deletingSession;
+  $('deleteSession').focus({preventScroll: true});
+}
+
+function closeSessionMenu(restoreFocus = false) {
+  $('sessionMenu').hidden = true;
+  menuSessionId = '';
+  if (restoreFocus && menuTrigger?.isConnected) menuTrigger.focus({preventScroll: true});
+  menuTrigger = null;
+}
+
+document.addEventListener('pointerdown', event => {
+  if (!$('sessionMenu').contains(event.target)) closeSessionMenu();
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !$('sessionMenu').hidden) closeSessionMenu(true);
+});
+window.addEventListener('resize', () => closeSessionMenu());
+$('sessionList').addEventListener('scroll', () => closeSessionMenu());
+
+function writeMessage(content, role, text) {
+  if (role === 'user' || !markdown) content.textContent = text;
+  else content.innerHTML = markdown.render(text);
+}
+
+function messageElement(role, text) {
+  const isUser = role === 'user';
+  const article = document.createElement('article');
+  article.className = 'message ' + (isUser ? 'from-user' : 'from-assistant');
+  const label = document.createElement('div');
+  label.className = 'message-role';
+  label.textContent = isUser ? '你' : '✦  AI CHAT';
+  const content = document.createElement('div');
+  content.className = 'message-content' + (isUser ? '' : ' markdown');
+  writeMessage(content, role, text);
+  article.append(label, content);
+  return article;
+}
+
+function renderPending() {
+  const container = $('messages');
+  const scroller = $('conversation');
+  const follow = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 64;
+  const visible = pendingReply && pendingReply.id === selectedSession;
+  let assistant = container.querySelector('.pending-assistant');
+  if (visible) {
+    if (!assistant) {
+      const user = messageElement('user', pendingReply.question);
+      user.classList.add('pending-user');
+      assistant = messageElement('assistant', '');
+      assistant.classList.add('pending-assistant');
+      container.append(user, assistant);
+    }
+    const content = assistant.querySelector('.message-content');
+    if (pendingReply.answer) writeMessage(content, 'assistant', pendingReply.answer);
+    else content.textContent = '等待回复…';
+  } else {
+    container.querySelector('.pending-user')?.remove();
+    assistant?.remove();
+  }
+  $('emptyState').hidden = container.childElementCount > 0;
+  container.hidden = container.childElementCount === 0;
+  if (follow) scroller.scrollTop = scroller.scrollHeight;
+}
+
+function schedulePendingRender() {
+  if (pendingRender) return;
+  pendingRender = requestAnimationFrame(() => {
+    pendingRender = 0;
+    renderPending();
+  });
+}
+
+function renderHistory(messages) {
+  historyMessages = messages;
+  const signature = JSON.stringify(messages);
+  if (signature === historySignature) { renderPending(); return; }
+  historySignature = signature;
+  const scroller = $('conversation');
+  const stickToBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 64;
+  const previousScroll = scroller.scrollTop;
+  const entries = document.createDocumentFragment();
+  for (const message of messages) entries.append(messageElement(message.role, message.content));
+  $('messages').replaceChildren(entries);
+  renderPending();
+  scroller.scrollTop = stickToBottom ? scroller.scrollHeight : previousScroll;
+}
+
+async function loadSessions() {
+  const version = authVersion;
+  const sequence = ++sessionsSequence;
+  const result = await api('/chat/sessions');
+  if (version !== authVersion || sequence !== sessionsSequence) return;
+  const previous = selectedSession;
+  const next = result.sessions ?? result.sessionIds.map(id => ({id}));
+  const changed = JSON.stringify(sessions) !== JSON.stringify(next);
+  sessions = next;
+  if (!sessions.some(session => session.id === selectedSession)) selectedSession = '';
+  if (changed || previous !== selectedSession) renderSessions();
+  if (previous !== selectedSession) {
+    historySignature = '';
+    renderHistory([]);
+    await loadHistory();
+  }
+}
+
+async function createSession(version) {
+  const result = await api('/chat/sessions', {});
+  if (version !== authVersion) return '';
+  if (!result.sessionId) throw new Error('无法创建新对话');
+  ++sessionsSequence;
+  if (!sessions.some(session => session.id === result.sessionId))
+    sessions.push({id: result.sessionId, title: result.title});
+  selectedSession = result.sessionId;
+  ++historySequence;
+  historySignature = '';
+  renderSessions();
+  renderHistory([]);
+  return selectedSession;
+}
+
+async function loadHistory() {
+  const version = authVersion;
+  const sequence = ++historySequence;
+  const id = selectedSession;
+  if (!id) { renderHistory([]); return; }
+  const result = await api('/chat/history', {sessionId: id});
+  if (version !== authVersion || sequence !== historySequence || id !== selectedSession) return;
+  if (pendingReply?.id === id && result.messages.length >= pendingReply.historyLength + 2 &&
+      result.messages.at(-2)?.content === pendingReply.question) return;
+  renderHistory(result.messages);
+}
+
+async function streamAnswer(id, question, version) {
+  const response = await fetch('/chat/stream', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({sessionId: id, question}),
+  });
+  if (!response.ok) {
+    if (response.status === 401 && version === authVersion) {
+      showLogin();
+      notice('登录已过期，请重新登录');
+    }
+    const data = await response.json().catch(() => null);
+    throw new Error(data?.error || `请求失败：${response.status}`);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (version !== authVersion) return null;
+      if (done) throw new Error('回复中断，请重试');
+      buffer += decoder.decode(value, {stream: true});
+      let newlineIndex;
+      while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, newlineIndex);
+        buffer = buffer.slice(newlineIndex + 1);
+        if (!line) continue;
+        const event = JSON.parse(line);
+        if (event.type === 'error') throw new Error(event.error || '回复失败');
+        if (event.type === 'done' && typeof event.answer === 'string') return event;
+        if (event.type === 'delta' && typeof event.text === 'string') {
+          updateSessionTitle(id, event.title);
+          if (!event.text) continue;
+          pendingReply.answer += event.text;
+          schedulePendingRender();
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function renderModel(model) {
+  const label = model || '模拟模式';
+  $('modelBadge').textContent = label;
+  $('modelBadge').title = label;
+}
+
+async function loadModelSettings() {
+  if (settingsBusy || modelLoading) return;
+  modelLoading = true;
+  const version = authVersion;
+  const sequence = modelSequence;
+  try {
+    const settings = await api('/model/settings');
+    if (version !== authVersion || sequence !== modelSequence) return;
+    renderModel(settings.model);
+  } catch (error) {
+    if (version === authVersion && sequence === modelSequence) $('modelBadge').title = error.message;
+  } finally {
+    if (version === authVersion) modelLoading = false;
+  }
+}
+
+async function loadCustomModel() {
+  const version = authVersion;
+  const sequence = ++customSequence;
+  clearTimeout(modelQueryTimer);
+  ++modelsSequence;
+  const controls = ['protocol', 'customUrl', 'customName', 'customKey', 'saveCustom', 'clearCustom', 'fetchModels'];
+  controls.forEach(id => { $(id).disabled = true; });
+  try {
+    const config = await api('/model/custom');
+    if (version !== authVersion || sequence !== customSequence) return;
+    $('customUrl').value = config.baseUrl || '';
+    $('customName').value = config.model || '';
+    $('customKey').value = '';
+    $('protocol').value = config.protocol || 'openai_chat_completions';
+    setSavedKey(config.hasKey);
+    $('modelOptions').replaceChildren();
+    $('customStatus').textContent = config.configured ? '已保存 API 连接' : '尚未配置 API，当前使用模拟模式';
+  } catch (error) {
+    if (version === authVersion && sequence === customSequence) $('customStatus').textContent = '读取失败：' + error.message;
+  } finally {
+    if (version === authVersion && sequence === customSequence) {
+      controls.forEach(id => { $(id).disabled = false; });
+      if ($('settingsDialog').open) modelQueryTimer = setTimeout(() => fetchModels(false), 900);
+    }
+  }
+}
+
+function setSavedKey(saved) {
+  hasSavedKey = saved;
+  $('customKey').placeholder = saved ? '已保存，同一地址和协议可留空' : '请输入 API Key';
+}
+
+async function updateSettings(operation) {
+  if (settingsBusy) return;
+  const version = authVersion;
+  settingsBusy = true;
+  clearTimeout(modelQueryTimer);
+  ++modelsSequence;
+  $('settingsFields').disabled = true;
+  settingsNotice('');
+  try { await operation(version); }
+  catch (error) { if (version === authVersion) settingsNotice(error.message); }
+  finally {
+    if (version === authVersion) {
+      settingsBusy = false;
+      $('settingsFields').disabled = false;
+      $('fetchModels').disabled = false;
+    }
+  }
+}
+
+$('openSettings').onclick = () => {
+  settingsNotice('');
+  $('settingsDialog').showModal();
+  if (!settingsBusy) { loadModelSettings(); loadCustomModel(); }
+};
+$('closeSettings').onclick = () => $('settingsDialog').close();
+$('settingsDialog').addEventListener('close', () => {
+  $('customKey').value = '';
+  clearTimeout(modelQueryTimer);
+  ++modelsSequence;
+  $('fetchModels').disabled = false;
+});
+$('settingsDialog').addEventListener('click', event => {
+  const rect = $('settingsDialog').getBoundingClientRect();
+  if (event.target === $('settingsDialog') && (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) $('settingsDialog').close();
+});
+$('refreshModel').onclick = () => { loadModelSettings(); loadCustomModel(); };
+$('saveCustom').onclick = () => updateSettings(async version => {
+  const model = $('customName').value.trim();
+  if (!model) throw new Error('请选择模型或输入模型 ID。');
+  const config = await api('/model/custom', {protocol: $('protocol').value, baseUrl: $('customUrl').value.trim(), model, apiKey: $('customKey').value});
+  if (version !== authVersion) return;
+  $('customKey').value = '';
+  setSavedKey(true);
+  ++modelSequence;
+  renderModel(config.model);
+  $('customStatus').textContent = '已保存 API 连接';
+  settingsNotice('自定义 API 已保存并启用');
+});
+$('clearCustom').onclick = () => updateSettings(async version => {
+  await api('/model/custom/clear', {});
+  if (version !== authVersion) return;
+  $('customUrl').value = ''; $('customName').value = ''; $('customKey').value = '';
+  $('modelOptions').replaceChildren();
+  setSavedKey(false);
+  ++modelSequence;
+  renderModel('');
+  $('customStatus').textContent = '尚未配置 API，当前使用模拟模式';
+  settingsNotice('API 连接已删除，已切换到模拟模式');
+});
+
+async function fetchModels(explicitRequest = true) {
+  if (!$('settingsDialog').open || settingsBusy || $('customUrl').disabled) return;
+  if (!$('customUrl').value.trim().startsWith('https://') || (!$('customKey').value && !hasSavedKey)) {
+    if (explicitRequest) $('customStatus').textContent = '请先填写 HTTPS Base URL 和 API Key。';
+    return;
+  }
+  clearTimeout(modelQueryTimer);
+  const version = authVersion;
+  const sequence = ++modelsSequence;
+  $('fetchModels').disabled = true;
+  $('customStatus').textContent = '正在获取模型列表…';
+  try {
+    const result = await api('/model/models', {protocol: $('protocol').value, baseUrl: $('customUrl').value.trim(), apiKey: $('customKey').value});
+    if (version !== authVersion || sequence !== modelsSequence) return;
+    $('modelOptions').replaceChildren();
+    for (const model of result.models) {
+      const option = document.createElement('option');
+      option.value = model.id;
+      option.label = model.name;
+      $('modelOptions').append(option);
+    }
+    if (!$('customName').value && result.models.length) $('customName').value = result.models[0].id;
+    $('customStatus').textContent = result.models.length ? `已获取 ${result.models.length} 个模型，请选择支持对话的模型。` : '服务未返回模型，可手动填写模型 ID。';
+  } catch (error) {
+    if (version === authVersion && sequence === modelsSequence) $('customStatus').textContent = error.message;
+  } finally {
+    if (version === authVersion && sequence === modelsSequence) $('fetchModels').disabled = false;
+  }
+}
+$('fetchModels').onclick = () => fetchModels();
+for (const id of ['protocol', 'customUrl', 'customKey']) {
+  $(id).addEventListener('input', () => {
+    ++modelsSequence;
+    clearTimeout(modelQueryTimer);
+    $('modelOptions').replaceChildren();
+    $('fetchModels').disabled = false;
+    $('customStatus').textContent = '连接信息已修改，正在等待获取模型列表…';
+    modelQueryTimer = setTimeout(() => fetchModels(false), 900);
+  });
+}
+
+async function authenticate(registration) {
+  if ($('login').disabled || !$('authForm').reportValidity()) return;
+  $('login').disabled = true;
+  $('register').disabled = true;
+  try {
+    await api(registration ? '/register' : '/login', {username: $('username').value, password: $('password').value});
+    if (registration) { notice('注册成功，现在可以登录'); return; }
+    const user = await api('/auth/me');
+    showUser(user.username);
+    $('password').value = '';
+    await loadSessions();
+    await loadModelSettings();
+    $('question').focus();
+  } catch (error) { notice(error.message); }
+  finally { $('login').disabled = false; $('register').disabled = false; }
+}
+$('authForm').onsubmit = event => { event.preventDefault(); authenticate(false); };
+$('register').onclick = () => authenticate(true);
+$('logout').onclick = async () => {
+  try { await api('/logout', {}); showLogin(); notice('已退出登录'); }
+  catch (error) { notice(error.message); }
+};
+$('createSession').onclick = async () => {
+  if (sending || deletingSession || $('createSession').disabled) return;
+  const version = authVersion;
+  $('createSession').disabled = true;
+  $('send').disabled = true;
+  try {
+    if (await createSession(version)) $('question').focus();
+  } catch (error) { if (version === authVersion) notice(error.message); }
+  finally {
+    if (version === authVersion) {
+      $('createSession').disabled = false;
+      $('send').disabled = false;
+    }
+  }
+};
+
+$('deleteSession').onclick = async () => {
+  const id = menuSessionId;
+  closeSessionMenu(true);
+  if (!id || sending || deletingSession || !window.confirm('删除这段对话及其消息？')) return;
+  const version = authVersion;
+  deletingSession = true;
+  try {
+    await api('/chat/delete', {sessionId: id});
+    if (version !== authVersion) return;
+    ++sessionsSequence;
+    sessions = sessions.filter(session => session.id !== id);
+    if (selectedSession === id) {
+      selectedSession = '';
+      ++historySequence;
+      renderHistory([]);
+    }
+    renderSessions();
+  } catch (error) { if (version === authVersion) notice(error.message); }
+  finally {
+    if (version === authVersion) {
+      deletingSession = false;
+    }
+  }
+};
+
+document.querySelectorAll('[data-prompt]').forEach(button => {
+  button.onclick = () => { $('question').value = button.dataset.prompt; $('question').focus(); };
+});
+$('question').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    $('chatForm').requestSubmit();
+  }
+});
+$('chatForm').onsubmit = async event => {
+  event.preventDefault();
+  if (sending || deletingSession || $('send').disabled || !$('question').value.trim()) return;
+  const version = authVersion;
+  const question = $('question').value;
+  let id = selectedSession;
+  notice('');
+  sending = true;
+  pendingReply = {id, question, answer: '', historyLength: historyMessages.length};
+  renderPending();
+  $('send').disabled = true;
+  $('createSession').disabled = true;
+  $('send').textContent = '回复中…';
+  try {
+    if (!id) {
+      id = await createSession(version);
+      if (id) {
+        pendingReply.id = id;
+        renderPending();
+      }
+    }
+    if (!id) return;
+    const reply = await streamAnswer(id, question, version);
+    if (version !== authVersion || reply === null) return;
+    updateSessionTitle(id, reply.title);
+    pendingReply = null;
+    if ($('question').value === question) $('question').value = '';
+    if (selectedSession === id) {
+      ++historySequence;
+      renderHistory([...historyMessages, {role: 'user', content: question}, {role: 'assistant', content: reply.answer}]);
+      loadHistory().catch(error => {
+        if (version === authVersion && selectedSession === id) notice('同步失败：' + error.message);
+      });
+    }
+  } catch (error) { if (version === authVersion) notice(error.message); }
+  finally {
+    if (version === authVersion) {
+      sending = false;
+      pendingReply = null;
+      renderPending();
+      $('send').disabled = false;
+      $('createSession').disabled = false;
+      $('send').textContent = '发送 ↑';
+    }
+  }
+};
+
+setInterval(async () => {
+  if ($('chat').hidden || syncing) return;
+  syncing = true;
+  const version = authVersion;
+  loadModelSettings();
+  try { await loadSessions(); if (version === authVersion) await loadHistory(); }
+  catch (error) { if (version === authVersion) notice('同步失败：' + error.message); }
+  finally { if (version === authVersion) syncing = false; }
+}, 3000);
+
+(async () => {
+  try {
+    const user = await api('/auth/me');
+    showUser(user.username);
+    await loadSessions();
+    await loadModelSettings();
+  } catch { showLogin(); }
+})();
+</script>
+</body>
+</html>

@@ -18,19 +18,17 @@ void HttpResponse::addHeader(//添加额外响应头
                     (c >= '0' && c <= '9') ||
                     c == '-';
         });
-
     if(!validName || value.find_first_of("\r\n")!=std::string::npos){//不合法直接返回
         throw std::invalid_argument("invalid header");
     }
 
     std::string lower = name;//小写
-
     std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){
         return static_cast<char>(std::tolower(c));
     });
 
      // 避免和现有响应生成逻辑产生重复头。
-    if (lower == "content-length" ||
+    if (lower == "content-length" || lower == "transfer-encoding" ||
         lower == "content-type" ||
         lower == "connection" ||
         lower == "set-cookie") {
@@ -39,14 +37,10 @@ void HttpResponse::addHeader(//添加额外响应头
         );
     }
 
-    extraHeaders_[lower] = value;
+    extraHeaders_[lower] = value;//对于同名键，他会替换旧值，如果用insert不会替换旧值，新的插入失败。
 }
 
-HttpResponse::HttpResponse(
-    int status,
-    std::string reason,
-    std::string body
-)
+HttpResponse::HttpResponse(int status,std::string reason,std::string body)
     :status_(status)
     ,reason_(std::move(reason))
     ,body_(std::move(body)){
@@ -59,31 +53,19 @@ void HttpResponse::setCookie(const std::string& cookie){//若存在换行符，�
     cookie_ = cookie;
 }
 
-
-    // HTTP/1.1 200 OK                              ← 状态行
-    // Content-Type: application/json;charset=utf-8 ← 响应头 默认填写
-    // Content-Length: 19                           ← 响应头 默认填写
-    // Connection: close                            ← 响应头 默认填写
-    //                                              ← 空行   默认填写
-    // {"message":"hello"}                          ← 响应正文
 std::string HttpResponse::serialize()const{//把响应转化为http报文
     std::string response;
     //状态行
     response +=
-        "HTTP/1.1 "+
-        std::to_string(status_)+
-        " "+
-        reason_+
-        "\r\n";
+        "HTTP/1.1 "+std::to_string(status_)+" "+reason_+"\r\n";
 
     //响应头
-    response +=
-    "Content-Type: "+contentType_+"\r\n";
+    response += "Content-Type: "+contentType_+"\r\n";
 
-    response +=
-        "Content-Length: "+
-        std::to_string(body_.size())+
-        "\r\n";
+    if (stream_) 
+        response += "Transfer-Encoding: chunked\r\n";//表示正文分块传输
+    else 
+        response += "Content-Length: " + std::to_string(body_.size()) + "\r\n";
     
     response += "Connection: close\r\n";
 
@@ -92,18 +74,18 @@ std::string HttpResponse::serialize()const{//把响应转化为http报文
     }
 
     for (const auto& entry : extraHeaders_) {//添加额外响应头
-    response +=
-        entry.first +
-        ": " +
-        entry.second +
-        "\r\n";
+    response +=entry.first +": " +entry.second +"\r\n";
 }
 
     response +="\r\n";
 
-    response += body_;
+    if (!stream_) response += body_;//针对流式输出，不加响应体
 
     return response;
+}
+
+void HttpResponse::setStream(StreamBody stream) {
+    stream_ = std::move(stream);
 }
 
 void HttpResponse::setContentType(const std::string& contentType){

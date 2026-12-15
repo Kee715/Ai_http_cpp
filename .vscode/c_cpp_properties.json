@@ -4,6 +4,7 @@
             "name": "Linux",
             "includePath": [
                 "${workspaceFolder}/**",
+                "${workspaceFolder}/HttpServer/include",
                 "${workspaceFolder}/AIApps/ChatServer/include",
                 "${workspaceFolder}/.deps/include"
             ],

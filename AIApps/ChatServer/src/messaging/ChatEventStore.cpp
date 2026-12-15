@@ -1,7 +1,7 @@
 #include "messaging/ChatEventStore.h"
 #include "storage/DbConnectionPool.h"
 
-#include <boost/json/src.hpp>
+#include <boost/json.hpp>
 
 #include <cppconn/datatype.h>
 #include <cppconn/exception.h>

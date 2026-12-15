@@ -1,6 +1,6 @@
 # Ai_http_cpp：HTTP 框架与 AI 对话项目
 
-这是一个以业务闭环为主线的 C++17 学习项目：基于 Muduo 实现 HTTP 请求处理和路由，提供注册、登录、多会话和 AI 对话，并接入 DeepSeek、阿里云百炼知识库与 AutoMCP。聊天历史可保存在内存或 MySQL 中，也可使用 RabbitMQ 通知消费者异步写入历史表。
+这是一个以业务闭环为主线的 C++17 学习项目。基于 Muduo 实现 HTTP 请求处理和路由，并为 Web 和 Qt 客户端提供登录、会话和流式 AI 对话接口。模型接入支持 OpenAI Chat Completions 和 Anthropic Messages，工具调用接入阿里云百炼知识库与 AutoMCP。聊天历史可保存在内存或 MySQL 中，也可使用 RabbitMQ 通知消费者异步写入历史表。
 
 项目定位是理解模块如何协作的学习实现。它已覆盖主要业务流程，但不代表 HTTP 协议的完整实现，也没有经过生产级并发验证。
 
@@ -8,15 +8,15 @@
 
 ```mermaid
 flowchart TD
-    browser[浏览器：注册、登录、管理会话、发送问题] --> http[Muduo 与自研 HTTP 框架]
+    browser[网页或 Qt 桌面客户端：注册、登录、管理会话、发送问题] --> http[Muduo 与自研 HTTP 框架]
     http --> middleware[中间件与路由]
     middleware --> auth[认证与登录会话]
     middleware --> chat[聊天处理器]
     chat --> history[读取或保存聊天历史]
-    chat --> strategy[选择对话策略]
-    strategy --> mock[模拟模型]
-    strategy --> client[AIClient：DeepSeek 或自定义模型]
-    client --> model[Chat Completions 模型服务]
+    chat --> service[ChatService：读取当前用户的模型连接]
+    service --> mock[模拟模型]
+    service --> client[AIClient：协议适配与工具调用循环]
+    client --> model[OpenAI 或 Anthropic 兼容模型服务]
     model -->|工具调用请求| client
     client -->|校验与分发| tools[ToolRegistry：工具注册与分发]
     tools --> local[本地时间工具]
@@ -33,44 +33,49 @@ flowchart TD
     mq --> consumer[聊天历史消费者]
     consumer --> mysql
     outbox -.定期扫描待处理记录.-> consumer
-    chat -->|JSON 响应| browser
+    chat -->|NDJSON 流式响应或 JSON 响应| browser
 ```
 
 一次典型的聊天流程：
 
-1. 用户登录后，浏览器通过 Cookie 携带登录令牌，并创建或选择会话。
+1. 用户登录后，网页或 Qt 客户端通过 Cookie 携带登录令牌。选中会话时继续聊天，未选中时发送第一条消息会自动新建会话。
 2. HTTP 框架解析请求，将完整请求交给工作线程，经中间件和路由进入聊天处理器。
-3. 聊天处理器校验登录状态与会话归属，读取历史，选择模型策略。
+3. 聊天处理器校验登录状态与会话归属，读取历史，由 ChatService 解析当前用户的模型连接。
 4. 模型可以直接回答，也可以让服务端调用本地工具、MCP 工具或知识库；工具结果返回给模型后，再生成最终回答。
-5. 服务端保存用户问题和最终回答，将结果返回浏览器。具体保存方式取决于存储配置。
+5. 服务端保存用户问题和最终回答，将结果返回客户端。具体保存方式取决于存储配置。
 
 ## 2. 项目目录
 
 ```text
 Ai_http_cpp/
 ├── HttpServer/
+│   ├── CMakeLists.txt         http_framework 构建目标
 │   ├── include/、src/
 │   │   ├── http/              请求解析、响应序列化与连接管理
 │   │   ├── router/            精确路由与动态路径参数
 │   │   ├── middleware/        中间件链、日志和 CORS
 │   │   └── concurrency/       有界业务线程池
-├── AIApps/ChatServer/
-│   ├── include/、src/
-│   │   ├── auth/              注册、登录和登录会话
-│   │   ├── handlers/          聊天接口、模型配置及静态页面
-│   │   ├── session/           多会话与聊天历史
-│   │   ├── ai/                模型策略、模型请求、用户模型配置
-│   │   ├── tools/             本地工具、AutoMCP、百炼知识库
-│   │   ├── storage/           用户仓储与 MySQL 连接池
-│   │   └── messaging/         RabbitMQ 事件发布及事件日志
-│   ├── resource/              前端页面、样式和发件箱建表脚本
-│   └── tools/                 独立消费者和事件重放工具
-├── tests/                     路由、连接生命周期与并发一致性测试
+├── AIApps/
+│   ├── ChatServer/
+│   │   ├── CMakeLists.txt     后端、共享库、消费者和事件重放目标
+│   │   ├── include/、src/     后端入口和各模块，头文件与实现目录对应
+│   │   │   ├── auth/         注册、登录、用户仓储
+│   │   │   ├── chat/         聊天接口、会话、对话流程
+│   │   │   ├── model/        模型请求、协议适配、流式解析、账号模型配置
+│   │   │   ├── tools/        模型工具注册、本地工具、MCP、百炼知识库
+│   │   │   ├── storage/      MySQL 连接池、会话快照和历史表操作
+│   │   │   ├── messaging/    RabbitMQ 连接、发布和事件日志
+│   │   │   └── common/       聊天消息类型、Boost.JSON 编译入口
+│   │   ├── programs/         独立消费者和事件重放程序
+│   │   └── sql/              数据库建表和迁移脚本
+│   ├── ChatClient/            Qt Widgets 桌面客户端和内嵌样式
+│   └── WebClient/             浏览器端页面、样式、Markdown 渲染资源
+├── tests/                     CTest 单元测试和 Python HTTP 集成测试
 ├── CMakeLists.txt
 └── README.md
 ```
 
-建议从 [main.cpp](AIApps/ChatServer/src/main.cpp) 和 [ChatServer.cpp](AIApps/ChatServer/src/ChatServer.cpp) 开始阅读，再沿路由进入各个模块。
+后端从 [main.cpp](AIApps/ChatServer/src/main.cpp) 启动，由 [ChatServer.cpp](AIApps/ChatServer/src/ChatServer.cpp) 注册路由、组装认证和聊天处理器，并提供 Web 端的静态文件。聊天入口在 [ChatHandler.cpp](AIApps/ChatServer/src/chat/ChatHandler.cpp)，沿着 `ChatService` 可以跟到模型请求，沿着 `ChatSessionManager` 可以跟到会话存储。
 
 ## 3. HTTP 框架
 
@@ -132,21 +137,21 @@ sequenceDiagram
 
 [AuthHandler](AIApps/ChatServer/src/auth/AuthHandler.cpp) 使用 PBKDF2-HMAC-SHA256 及随机盐处理密码；登录后生成随机令牌，Cookie 包含 `HttpOnly` 和 `SameSite=Strict` 属性。登录会话保存在服务进程内，有效期为 30 分钟；服务重启后需要重新登录。
 
-[UserRepository](AIApps/ChatServer/src/storage/UserRepository.cpp) 按 `AI_USER_STORE` 选择内存或 MySQL。聊天会话由 [ChatSessionManager](AIApps/ChatServer/src/session/ChatSessionManager.cpp) 管理，查询、发送和清空都校验会话归属；登录会话和聊天会话是两个不同概念。
+[UserRepository](AIApps/ChatServer/src/auth/UserRepository.cpp) 按 `AI_USER_STORE` 选择内存或 MySQL。聊天会话由 [ChatSessionManager](AIApps/ChatServer/src/chat/ChatSessionManager.cpp) 管理，查询、发送和清空都校验会话归属。登录会话和聊天会话是两个不同概念。
 
-## 5. 模型策略与工具调用
+## 5. 模型协议与工具调用
 
 ### 5.1 模型选择
 
-[ChatStrategy](AIApps/ChatServer/include/ai/ChatStrategy.h) 定义统一的 `ask` 接口。当前支持：
+[ChatService](AIApps/ChatServer/include/chat/ChatService.h) 按账号读取配置。没有 API 配置时自动模拟回答，保存 API 配置后立即启用所选模型，删除配置后恢复模拟模式。后续登录和服务重启都会读取同一账号最后一次保存的模型。
 
-- `mock`：不访问外部模型的模拟回答，适合先验证本地流程。
-- `deepseek`：使用 `DEEPSEEK_API_KEY` 和服务端配置调用 DeepSeek。
-- `custom`：登录用户在页面填写自己的兼容 Chat Completions 的地址、模型名和密钥。
+API 连接支持 `openai_chat_completions` 与 `anthropic_messages`。使用 MySQL 账号库时，协议、Base URL、最后选中的模型和加密后的 API Key 随账号保存在 `user_model_configs` 表。已有的本地配置会在首次读取时迁移。内存账号模式仍将配置写入本地文件。
 
-未设置 `AI_MODE` 时默认是 `mock`。页面可为用户保存个人模式；选择“跟随服务默认”会清除该个人模式。自定义模型配置按用户保存，API Key 使用 AES-256-GCM 加密，读取接口不回显；默认目录为启动时工作目录下的 `.model-config`，可由 `AI_MODEL_CONFIG_DIR` 调整。
+自定义地址要求公网 HTTPS，连接前会重新解析并固定到经检查的公网 IPv4；本地和内网地址不支持。协议由用户明确选择，不根据域名猜测。两种协议分别适配消息、鉴权、流式文本和工具结果格式，共用工具执行与调用次数限制。
 
-自定义地址要求公网 HTTPS，连接前会重新解析并固定到经检查的公网 IPv4；本地和内网地址不支持。接入方需要支持项目使用的 Chat Completions 工具调用格式。备份自定义模型配置时需要同时安全保存 `.model-config/master.key`，丢失后无法解密已有密钥。
+在配置弹窗中填写协议、Base URL 和 API Key 后，两端会尝试获取模型列表；也可以点击「获取」刷新。模型名可下拉选择，也可手动填写。列表由后端请求服务商的 `/models` 接口，支持 Anthropic 分页，不会把请求密钥返回客户端；服务商不支持查询、密钥无权限或网络失败时，提示用户手动输入。列表中的模型不一定都支持对话，仍需选择适合的模型。Base URL 通常包含 `/v1`，也兼容已填写完整聊天端点的旧配置。
+
+旧配置未指定协议时按 OpenAI Chat Completions 读取。API Key 使用 AES-256-GCM 加密，新配置将协议纳入认证数据；地址和协议不变时可以留空保留密钥，更换连接需重新输入。备份数据库时需要同时安全保存 `.model-config/master.key`，丢失后无法解密已有密钥。可用 `AI_MODEL_CONFIG_DIR` 指定固定目录，以便服务重启后读取同一份主密钥。
 
 ### 5.2 Agent 工具流程
 
@@ -173,7 +178,7 @@ sequenceDiagram
     C-->>H: 最终回答
 ```
 
-[AIClient](AIApps/ChatServer/src/ai/AIClient.cpp) 负责组装消息、发送请求、检查返回值及驱动多轮工具调用；[ToolRegistry](AIApps/ChatServer/src/tools/ToolRegistry.cpp) 将名称映射到服务端函数。模型只提出工具调用请求，真正的工具由服务端执行。
+[AIClient](AIApps/ChatServer/src/model/AIClient.cpp) 负责组装消息和驱动多轮工具调用，`ModelHttpClient`、`ModelProtocol` 和 `ModelStream` 分别处理请求发送、协议适配和增量解析。[ToolRegistry](AIApps/ChatServer/src/tools/ToolRegistry.cpp) 将模型给出的工具名称映射到服务端函数并执行。
 
 当前工具包括：
 
@@ -212,7 +217,7 @@ MCP 搜索词和知识库查询会发送给阿里云；返回的工具或文档�
 | MySQL 同步 | `AI_USER_STORE=mysql`、`AI_CHAT_STORE=mysql` | 同步事务更新 `chat_messages` |
 | MySQL + 异步历史 | 在 MySQL 模式上设置 `AI_CHAT_ASYNC=1` | 先提交发件箱快照，通知独立消费者更新历史表 |
 
-MySQL 聊天存储要求用户存储也使用 MySQL。连接由 [DbConnectionPool](AIApps/ChatServer/src/storage/DbConnectionPool.cpp) 管理。
+MySQL 聊天存储要求用户存储也使用 MySQL。连接由 [DbConnectionPool](AIApps/ChatServer/src/storage/DbConnectionPool.cpp) 管理。同步保存和历史消费者共用 [ChatHistoryStorage](AIApps/ChatServer/src/storage/ChatHistoryStorage.cpp) 的快照及历史表操作。两条路径分别负责归属检查、事务和提交。
 
 ### 6.2 异步历史：发件箱与通知
 
@@ -240,45 +245,60 @@ sequenceDiagram
 
 ### 6.3 独立的聊天事件日志
 
-`AI_MQ_ENABLED=1` 控制另一条可选链路：聊天保存成功后发布 `chat.completed` 事件；`chat_event_consumer` 消费并保存到 `chat_event_logs`。这条日志链路与异步历史队列分开，事件发布失败不会改变已完成的聊天响应。`replay_chat_event` 用于事件去重学习，不是聊天历史恢复工具。
+`AI_MQ_ENABLED=1` 开启可选的完成事件日志。聊天保存成功后发布 `chat.completed` 事件，`chat_event_consumer` 将它写入 `chat_event_logs`，`replay_chat_event` 可用来验证重复事件去重。发布器和两个消费者共用 [RabbitMqConnection](AIApps/ChatServer/src/messaging/RabbitMqConnection.cpp) 读取连接配置，并分别声明事件日志队列和历史通知队列。
 
 ## 7. 编译和运行
 
 ### 7.1 依赖与构建
 
-需要 CMake 3.16+、C++17 编译器、Muduo、Boost 1.75+（含 Boost.JSON）、MySQL Connector/C++、SimpleAmqpClient、libcurl、OpenSSL 和 nlohmann/json。运行 MySQL 或 RabbitMQ 模式时，还需对应服务。
+需要 CMake 3.16+、C++17 编译器、Qt 6 或 Qt 5 的 Widgets 和 Network 开发包、Muduo、Boost 1.75+（含 Boost.JSON）、MySQL Connector/C++、SimpleAmqpClient、libcurl、OpenSSL 和 nlohmann/json。运行 MySQL 或 RabbitMQ 模式时，还需对应服务。Debian/Ubuntu 上 Qt 6 可安装 `qt6-base-dev`、`qt6-base-dev-tools` 和 `qt6-qpa-plugins`（包名因发行版而异）。
 
 SimpleAmqpClient 默认从项目目录 `.deps/` 查找；若安装在其他位置，可通过 CMake 参数 `-DSIMPLE_AMQP_ROOT=安装目录` 指定。
 
+从仓库根目录配置 CMake。根配置选择构建范围，各子目录分别定义 HTTP 框架、服务端、Qt 客户端和测试目标。可执行文件输出到构建目录的根路径。Web 端由后端直接读取 `AIApps/WebClient/` 下的静态文件，无需单独构建。Muduo 等依赖安装在非标准目录时，可用 `-DCMAKE_PREFIX_PATH=安装前缀` 指定。
+
 ```bash
-cd /root/Ai_http_cpp
+cd /path/to/Ai_http_cpp
 cmake -S . -B build
 cmake --build build -j2
 ctest --test-dir build --output-on-failure
 ```
+
+只构建桌面客户端时无需后端编译依赖：
+
+```bash
+cmake -S . -B build-qt -DBUILD_SERVER=OFF
+cmake --build build-qt --target ai_chat_client
+```
+
+只构建服务端时可指定 `-DBUILD_QT_CLIENT=OFF`。若项目从其他机器复制而来，请使用新的构建目录，避免旧 CMake 缓存中的路径和架构不匹配。
 
 ### 7.2 最小启动：内存与模拟模型
 
 不依赖 MySQL、RabbitMQ 或模型密钥即可验证本地业务流程；但编译仍需要上述开发依赖。内存中的用户和聊天记录会在进程退出后丢失。
 
 ```bash
-cd /root/Ai_http_cpp
-AI_MODE=mock AI_USER_STORE=memory AI_CHAT_STORE=memory AI_MQ_ENABLED=0 AI_CHAT_ASYNC=0 \
+cd /path/to/Ai_http_cpp
+AI_USER_STORE=memory AI_CHAT_STORE=memory AI_MQ_ENABLED=0 AI_CHAT_ASYNC=0 \
   ./build/ai_http_server
 ```
 
-打开 `http://127.0.0.1:8080/`，注册并登录，新建会话后即可发送问题。模拟模式输入 `现在几点？` 可观察固定规则的模拟工具调用；输入 `/time` 会直接执行本地时间工具。
+在有图形桌面的环境运行 `./build/ai_chat_client`（仅构建客户端时运行 `./build-qt/ai_chat_client`），或在浏览器打开 `http://127.0.0.1:8080/`，注册并登录后即可直接发送第一条消息。Qt 客户端固定连接本机的 `127.0.0.1:8080`，远程服务可使用 SSH 端口转发。两个客户端登录同一账号后共用后端数据，会话列表、当前会话历史和生效的模型约每 3 秒刷新。内存模式下服务重启后，账号和聊天历史会丢失，已保存的 API 配置仍在配置目录中。
+
+两端采用会话侧栏与聊天工作区布局。点击侧栏的「API 与模型配置」打开独立弹窗，切换模型或填写自定义 API；密钥输入在关闭弹窗时清空。聊天输入框支持 Enter 发送、Shift + Enter 换行，欢迎页的建议卡片可将问题填入输入框。网页端适配手机和窄屏，Qt 配置弹窗支持滚动。
+Qt 界面参考本机 PengyCPP 的白灰底色、蓝色强调和可调整侧栏。登录、会话、模型请求和工具执行由本项目 HTTP 后端处理。
+
+模拟模式输入 `现在几点？` 可观察固定规则的模拟工具调用；输入 `/time` 会直接执行本地时间工具。
 
 若服务运行在远程机器，需要自行配置 SSH 端口转发或可信网络转发；服务本身只监听本机地址。
 
-### 7.3 使用真实 DeepSeek、MCP 和知识库
+### 7.3 使用真实模型、MCP 和知识库
 
-在启动服务的终端导出自己的配置，不要把真实密钥写进仓库：
+在 Qt 或网页的「API 与模型配置」里填写服务商的协议、Base URL 和 API Key，再选择模型并保存。DeepSeek 可选择 OpenAI Chat Completions 协议。
+
+如需联网搜索、AutoMCP 或知识库，在启动后端前导出相应变量：
 
 ```bash
-export DEEPSEEK_API_KEY='<你的 DeepSeek 密钥>'
-export AI_MODE=deepseek
-
 # 如需联网搜索和 AutoMCP：
 export DASHSCOPE_API_KEY='<你的百炼密钥>'
 export MCP_SERVER_URL='<你的 AutoMCP 地址>'
@@ -290,11 +310,11 @@ export BAILIAN_RAG_INDEX_ID='<你的知识库索引 ID>'
 ./build/ai_http_server
 ```
 
-MCP 或知识库配置不完整时，对应工具不会提供给模型；它们可以独立启用。实际调用会使用相应服务的额度。已保存的用户个人模型模式优先于 `AI_MODE`，如要改回环境变量决定的模式，可在页面选择“跟随服务默认”。
+MCP 和知识库可独立启用。后端仅向模型提供已经配置的工具，实际调用会使用相应服务的额度。
 
 ### 7.4 使用 MySQL 与异步历史
 
-1. 准备 MySQL 数据库及具备相应表读写权限的账号，并建立 `users`、`chat_sessions`、`chat_messages`、`user_model_settings` 表；若启用事件日志，还需 `chat_event_logs` 表。**当前仓库只提供发件箱建表脚本，并没有完整的基础数据库初始化脚本。**已有数据库请先核对结构，不要直接覆盖现有数据。
+1. 准备 MySQL 数据库及具备相应表读写权限的账号，并建立 `users`、`chat_sessions`、`chat_messages` 表。启用事件日志时还需 `chat_event_logs` 表。已有数据库请先核对结构，避免覆盖现有数据。
    对于**新建的空数据库**，可参考以下最小表结构。先使用管理员连接 MySQL 并选择目标数据库；如果表已经存在，`IF NOT EXISTS` 不会检查或升级其结构。
 
    <details>
@@ -310,6 +330,7 @@ MCP 或知识库配置不完整时，对应工具不会提供给模型；它们�
    CREATE TABLE IF NOT EXISTS chat_sessions (
        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
        owner VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+       title VARCHAR(32) CHARACTER SET utf8mb4 NULL DEFAULT NULL,
        FOREIGN KEY (owner) REFERENCES users(username)
    ) ENGINE=InnoDB;
 
@@ -321,12 +342,6 @@ MCP 或知识库配置不完整时，对应工具不会提供给模型；它们�
        INDEX (session_id, id),
        FOREIGN KEY (session_id) REFERENCES chat_sessions(id)
    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
-   CREATE TABLE IF NOT EXISTS user_model_settings (
-       username VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PRIMARY KEY,
-       mode VARCHAR(16) CHARACTER SET ascii NOT NULL,
-       FOREIGN KEY (username) REFERENCES users(username)
-   ) ENGINE=InnoDB;
 
    -- 仅当启用独立的聊天完成事件日志时需要。
    CREATE TABLE IF NOT EXISTS chat_event_logs (
@@ -351,10 +366,24 @@ MCP 或知识库配置不完整时，对应工具不会提供给模型；它们�
    export AI_CHAT_STORE=mysql
    ```
 
+   已有数据库的 `chat_sessions` 表若缺少 `title`，请在启动新版后端前用有权限的账号执行一次：
+
+   ```bash
+   mysql -u root -p "$AI_DB_NAME" < AIApps/ChatServer/sql/chat_session_titles.sql
+   ```
+
+   后端启动时会根据已有会话的首条用户消息补填标题。新会话在收到首条消息时保存标题，清空聊天历史时保留会话名。
+
+   新建和已有的 MySQL 账号库都需要创建模型配置表，并为应用账号授予该表的读取、插入和更新权限。
+
+   ```bash
+   mysql -u root -p "$AI_DB_NAME" < AIApps/ChatServer/sql/user_model_configs.sql
+   ```
+
 3. 若只使用同步 MySQL 保存，保持 `AI_CHAT_ASYNC=0` 或不设置即可。若启用异步历史，先使用有建表权限的账号在对应数据库执行一次：
 
    ```bash
-   mysql -u root -p "$AI_DB_NAME" < AIApps/ChatServer/resource/chat_history_outbox.sql
+   mysql -u root -p "$AI_DB_NAME" < AIApps/ChatServer/sql/chat_history_outbox.sql
    ```
 
    应用账号需要对新表具备读取、插入和更新权限。准备好 RabbitMQ 后，在服务与消费者的终端中配置相同的 `AI_DB_*` 和 `AI_MQ_*` 变量，再设置：
@@ -381,10 +410,8 @@ MCP 或知识库配置不完整时，对应工具不会提供给模型；它们�
 | --- | --- |
 | `AI_HTTP_WORKERS` | HTTP 业务工作线程数；默认 `16`，有效范围 `1`～`128` |
 | `AI_HTTP_QUEUE_LIMIT` | HTTP 业务等待队列容量；默认 `128`，有效范围 `1`～`4096` |
-| `AI_MODE` | 服务默认模型模式：`mock` 或 `deepseek`；默认 `mock` |
-| `DEEPSEEK_API_KEY` | DeepSeek 密钥 |
-| `DEEPSEEK_API_URL`、`DEEPSEEK_MODEL` | 服务级 DeepSeek 地址与模型；默认地址为 DeepSeek Chat Completions，模型为 `deepseek-flash` |
-| `AI_MODEL_CONFIG_DIR` | 自定义模型配置目录；默认工作目录下的 `.model-config` |
+| `AI_MODEL_CONFIG_DIR` | 主密钥、本地配置及旧配置迁移目录，默认工作目录下的 `.model-config` |
+| `AI_HTTP_PORT` | HTTP 服务监听端口，默认 `8080` |
 | `AI_USER_STORE`、`AI_CHAT_STORE` | 用户和聊天存储：`memory` 或 `mysql`；默认 `memory` |
 | `AI_CHAT_ASYNC` | 是否启用发件箱异步历史：`1` 启用；默认 `0` |
 | `AI_DB_HOST`、`AI_DB_USER`、`AI_DB_PASSWORD`、`AI_DB_NAME` | MySQL 地址、用户、密码和数据库 |
@@ -407,15 +434,18 @@ MCP 或知识库配置不完整时，对应工具不会提供给模型；它们�
 | `GET /health` | 健康检查 |
 | `POST /register`、`POST /login`、`POST /logout` | 注册、登录、退出 |
 | `GET /auth/me` | 查询当前登录用户 |
-| `POST /chat/sessions`、`GET /chat/sessions` | 创建和列出会话 |
+| `POST /chat/sessions`、`GET /chat/sessions` | 创建和列出会话，列表包含会话标题 |
 | `POST /chat/send` | 向指定会话发送问题 |
+| `POST /chat/stream` | 流式发送问题，逐行返回 NDJSON 的 `delta`、`done` 或 `error` |
 | `POST /chat/history` | 根据请求正文中的会话 ID 查询历史 |
 | `GET /chat/sessions/:sessionId/history` | 使用动态路径参数查询历史 |
 | `POST /chat/clear` | 清空指定会话历史 |
-| `GET /model/settings`、`POST /model/settings` | 查询和切换用户模型模式 |
+| `POST /chat/delete` | 删除当前账号的指定会话及其消息 |
+| `GET /model/settings` | 查询当前生效的模型或模拟状态 |
 | `GET /model/custom`、`POST /model/custom`、`POST /model/custom/clear` | 查询、保存和删除用户自定义模型配置 |
+| `POST /model/models` | 根据协议、Base URL 和密钥获取服务商模型列表，不保存输入配置 |
 
-请求和响应的具体 JSON 字段可从 [ChatHandler.cpp](AIApps/ChatServer/src/handlers/ChatHandler.cpp) 与前端 [index.html](AIApps/ChatServer/resource/index.html) 对照阅读。
+请求和响应的具体 JSON 字段可从 [ChatHandler.cpp](AIApps/ChatServer/src/chat/ChatHandler.cpp) 与前端 [index.html](AIApps/WebClient/index.html) 对照阅读。
 
 ## 9. 测试与当前边界
 
@@ -428,9 +458,14 @@ python3 tests/connection_lifecycle_test.py --server ./build/ai_http_server --por
 
 # 同一会话并发发送的历史一致性测试；同样需要 8080 空闲
 python3 tests/chat_concurrency_test.py --server ./build/ai_http_server --port 8080
+
+# 配置与模型查询入口：使用隔离的配置目录，不访问真实模型服务
+python3 tests/model_config_api_test.py --server ./build/ai_http_server --port 18083
 ```
 
 连接生命周期测试覆盖短连接描述符回收、单连接重复请求、半关闭以及不主动关闭的客户端。并发一致性测试使用最多 16 个客户端向同一会话发送 40 条消息，检查 80 条问答记录是否完整且顺序正确。这两个测试都使用内存存储和模拟模型，不访问 MySQL、RabbitMQ 或外部模型。
+
+`model_protocol_test` 随 CTest 运行，覆盖两种协议的消息与工具结果转换、原生 thinking 内容保留、地址拼接与校验、协议配置加密存取。`model_config_api_test.py` 覆盖登录保护、旧格式配置、密钥留空复用、协议与密钥绑定、配置篡改拒绝以及模型查询的内网地址拦截。已有服务占用 8080 时，其他服务测试可以设置 `AI_HTTP_PORT` 并传入匹配的 `--port`，无需停止原服务。
 
 ### 9.1 为什么修改后聊天并发提高了？
 
@@ -445,10 +480,10 @@ python3 tests/chat_concurrency_test.py --server ./build/ai_http_server --port 80
 
 因此，即使线程池有多个工作线程，也只有一个聊天请求能进入这段处理逻辑。假设模型每次固定等待 0.5 秒，其他耗时忽略不计，串行执行的粗略上限只有 `1 / 0.5 = 2` 次/秒；这是帮助理解的估算，并非实际服务容量。
 
-**修改后：同一会话串行，不同会话可以并行。** [ChatServer::guarded](AIApps/ChatServer/src/ChatServer.cpp) 不再用全局聊天锁包住完整的发送和清空操作，改由 [ChatHandler](AIApps/ChatServer/src/handlers/ChatHandler.cpp) 协调两种锁：
+**修改后：同一会话串行，不同会话可以并行。** [ChatServer::guarded](AIApps/ChatServer/src/ChatServer.cpp) 不再用全局聊天锁包住完整的发送和清空操作，改由 [ChatHandler](AIApps/ChatServer/src/chat/ChatHandler.cpp) 协调两种锁：
 
 1. **会话锁**：按会话 ID 获取。同一会话的发送和清空依次执行，避免两个请求各自读取旧历史后相互覆盖，也避免清空后旧请求又把历史写回。
-2. **共享状态锁**：读写会话数据和获取模型设置时使用。复制出聊天历史及模型配置后释放，在等待模型和工具调用时不持有这把锁；模型返回后，再持锁保存历史。其他聊天管理接口仍由 `ChatServer::guarded` 使用该锁保护。
+2. **共享状态锁**：由 `ChatHandler` 在读写会话和模型配置时获取。复制出聊天历史及模型配置后释放，在等待模型和工具调用时不持有这把锁；模型返回后，再持锁保存历史。`ChatServer::guarded` 负责验证登录并分发请求。
 
 ```text
 会话 A：取得 A 的会话锁 → 共享锁读历史 → 释放共享锁 → 等待模型 → 共享锁保存 → 完成
@@ -483,4 +518,4 @@ python3 tests/chat_concurrency_test.py --server ./build/ai_http_server --port 80
 
 轻量接口测试不调用模型，不能把它的吞吐量当作聊天接口的吞吐量。950 并发档位中，服务进程的文件描述符峰值为 964，接近测试时 1,024 的软限制；客户端也与服务器共享 CPU。因此这只是最高测试档位，不是测得的最大并发量。以上结果均为本机短时结果，不代表长期稳定性、真实依赖环境或生产容量。
 
-项目没有实现流式模型输出、HTTP 长连接或独立 HTTPS 监听，也未进行完整生产环境安全与性能验证。前端目前以纯文本显示回答；清空历史已有后端接口，但页面没有对应按钮。
+两端发送时先显示用户消息，再逐段显示模型回复，并以 Markdown 渲染回答。标题由后端从首条用户消息提取并在两端同步。右键左侧对话列表中的任一条即可打开「删除对话」，确认后移除该对话及其消息。服务每条 HTTP 连接处理一个请求，当前未提供独立 HTTPS 监听。

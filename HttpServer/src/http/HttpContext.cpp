@@ -23,11 +23,7 @@ std::string lower(std::string text) {
 }
 }//namespace
 
-HttpContext::Result HttpContext::fail(
-    int status,
-    const std::string& reason,
-    const std::string& body
-){
+HttpContext::Result HttpContext::fail(int status,const std::string& reason,const std::string& body){
     errorStatus_ = status;
     errorReason_ = reason;
     errorBody_ = body;
@@ -37,9 +33,7 @@ HttpContext::Result HttpContext::fail(
     return Result::Error;
 }
 
-bool HttpContext::parseRequestLine(
-    const std::string& line
-){
+bool HttpContext::parseRequestLine(const std::string& line){
     std::istringstream input(line);//把一行请求行放到输入流里
     std::string extra;
 
@@ -47,15 +41,13 @@ bool HttpContext::parseRequestLine(
         (input >> extra) || request_.version != "HTTP/1.1") return false;
     const auto mark = request_.path.find('?');
     if (mark != std::string::npos) {
-        request_.query = request_.path.substr(mark + 1);
-        request_.path.resize(mark);
+        request_.query = request_.path.substr(mark + 1);//？之后的参数
+        request_.path.resize(mark);//？后面的截断
     }
     return !request_.path.empty() && request_.path.front() == '/';
 }
 
-bool HttpContext::parseHeader(
-    const std::string& line
-){
+bool HttpContext::parseHeader(const std::string& line){
     const auto colon = line.find(':');
 
     if(colon==std::string::npos || colon ==0){//找不到：
@@ -94,12 +86,7 @@ bool HttpContext::parseHeader(
                 static_cast<unsigned>(c - '0');
 
             if (contentLength_ > maxBody) {
-                fail(
-                    413,
-                    "Payload Too Large",
-                    R"({"error":"body too large"})"
-                );
-
+                fail(413,"Payload Too Large",R"({"error":"body too large"})");
                 return false;
             }
         }
@@ -112,9 +99,8 @@ bool HttpContext::parseHeader(
     return true;
 }
 
-HttpContext::Result HttpContext::parse(//解析缓冲区中的数据,请求行和请求头的解析
-    muduo::net::Buffer* buffer
-){
+//解析缓冲区中的数据,请求行和请求头的解析
+HttpContext::Result HttpContext::parse(muduo::net::Buffer* buffer){
      while (true) {
         if (state_ == State::Complete) {
             return Result::Complete;
@@ -130,10 +116,9 @@ HttpContext::Result HttpContext::parse(//解析缓冲区中的数据,请求行�
                 return Result::NeedMore;
             }
 
-            request_.body =//存放请求体
-                buffer->retrieveAsString(contentLength_);
 
-            state_ = State::Complete;
+            request_.body = buffer->retrieveAsString(contentLength_);//解析请求体
+            state_ = State::Complete;//解析完成
 
             continue;
         }
@@ -142,64 +127,36 @@ HttpContext::Result HttpContext::parse(//解析缓冲区中的数据,请求行�
         const char* crlf = buffer->findCRLF();//在缓冲区找\r\n
 
         if (!crlf) {
-            if (headerBytes_ + buffer->readableBytes() >
-                maxHeader) {
-                return fail(
-                    431,
-                    "Request Header Fields Too Large",
-                    R"({"error":"headers too large"})"
-                );
+            if (headerBytes_ + buffer->readableBytes() > maxHeader) {//请求头和请求行的总最大长度
+                return fail(431,"Request Header Fields Too Large",R"({"error":"headers too large"})");
             }
 
-            // 当前行没有收齐，等待更多数据。
+            // 当前一行数据还没有收齐，等待更多数据。
             return Result::NeedMore;
         }
 
-        const std::size_t lineBytes =//当前行的字节数
-            static_cast<std::size_t>(
-                crlf - buffer->peek()
-            );
-
+        //当前行的字节数
+        const std::size_t lineBytes =static_cast<std::size_t>(crlf - buffer->peek());
         // 加上行尾的两个字节：\r\n。
         headerBytes_ += lineBytes + 2;
-
         if (headerBytes_ > maxHeader) {
-            return fail(
-                431,
-                "Request Header Fields Too Large",
-                R"({"error":"headers too large"})"
-            );
+            return fail(431,"Request Header Fields Too Large",R"({"error":"headers too large"})");
         }
-
-        // 复制当前行，然后从缓冲区中消费这一行。
-        std::string line(
-            buffer->peek(),
-            lineBytes
-        );
-
+        // 复制当前行
+        std::string line(buffer->peek(),lineBytes);
         buffer->retrieve(lineBytes + 2);//消费当前行
 
         if (state_ == State::RequestLine) {
-            if (!parseRequestLine(line)) {//解析请求行失败
-                return fail(
-                    400,
-                    "Bad Request",
-                    R"({"error":"invalid request line"})"
-                );
+            if (!parseRequestLine(line)) {//解析请求行，将请求行的数据放到request类成员变量中
+                return fail(400,"Bad Request",R"({"error":"invalid request line"})");
             }
-
             state_ = State::Headers;
-        } else if (line.empty()) {//请求头解析结束
+        } else if (line.empty()) {//请求头解析结束，表示下面要解析的是请求体
             // 空行表示请求头结束。
-            if (request_.method == "POST" &&//没找到 Content-Length
-                !hasContentLength_) {
-                return fail(
-                    411,
-                    "Length Required",
-                    R"({"error":"content length required"})"
-                );
+            //没找到 Content-Length
+            if (request_.method == "POST" && !hasContentLength_) {
+                return fail(411,"Length Required",R"({"error":"content length required"})");
             }
-
             state_ = State::Body;
         } else if (!parseHeader(line)) {//解析请求头失败
             // parseHeader 可能已记录 413 错误。
@@ -207,11 +164,7 @@ HttpContext::Result HttpContext::parse(//解析缓冲区中的数据,请求行�
                 return Result::Error;
             }
 
-            return fail(
-                400,
-                "Bad Request",
-                R"({"error":"invalid or unsupported header"})"
-            );
+            return fail(400,"Bad Request",R"({"error":"invalid or unsupported header"})");
         }
     }
 }
