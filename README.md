@@ -33,7 +33,7 @@ flowchart TD
     mq --> consumer[聊天历史消费者]
     consumer --> mysql
     outbox -.定期扫描待处理记录.-> consumer
-    chat -->|NDJSON 流式响应或 JSON 响应| browser
+    chat -->|聊天回复使用 NDJSON 流| browser
 ```
 
 一次典型的聊天流程：
@@ -115,7 +115,7 @@ router.addRoute("GET", "/users/:id", [](const HttpRequest& request) {
 });
 ```
 
-精确路由优先；相同方法下匹配结构相同的动态路由不能重复注册。路径参数保留 URL 编码形式。通过 `request.query()` 读取问号后的原始查询字符串。动态路由 `GET /chat/sessions/:sessionId/history` 从路径参数读取会话 ID，`POST /chat/history` 从 JSON 正文读取。
+精确路由优先；相同方法下匹配结构相同的动态路由不能重复注册。路径参数保留 URL 编码形式。通过 `request.query()` 读取问号后的原始查询字符串。`request.getQueryParam("name")` 返回第一个解码后的值，`request.queryParams()` 保留所有同名值。先拆分再解码，`+` 表示空格，`%2B` 表示加号。非法百分号编码、控制字符或空参数名返回 400。
 
 [MiddlewareChain](HttpServer/src/middleware/MiddlewareChain.cpp) 按注册顺序执行 `before`，路由完成后按逆序执行 `after`。已有请求日志和 CORS 中间件；CORS 默认不开放，可通过 `CORS_ALLOWED_ORIGIN` 指定一个允许的来源。
 
@@ -436,15 +436,22 @@ MCP 和知识库可独立启用。后端仅向模型提供已经配置的工具�
 | `POST /register`、`POST /login`、`POST /logout` | 注册、登录、退出 |
 | `GET /auth/me` | 查询当前登录用户 |
 | `POST /chat/sessions`、`GET /chat/sessions` | 创建和列出会话，列表包含会话标题 |
-| `POST /chat/send` | 向指定会话发送问题 |
-| `POST /chat/stream` | 流式发送问题，逐行返回 NDJSON 的 `delta`、`done` 或 `error` |
-| `POST /chat/history` | 根据请求正文中的会话 ID 查询历史 |
-| `GET /chat/sessions/:sessionId/history` | 使用动态路径参数查询历史 |
-| `POST /chat/clear` | 清空指定会话历史 |
-| `POST /chat/delete` | 删除当前账号的指定会话及其消息 |
+| `POST /chat/stream` | 唯一聊天发送入口，正文为 `{"sessionId":"123","question":"你好"}`，逐行返回 NDJSON |
+| `GET /chat/sessions/:sessionId/history` | 按会话查询历史，支持分页和增量同步 |
+| `DELETE /chat/sessions/:sessionId/history` | 清空消息，保留会话 |
+| `DELETE /chat/sessions/:sessionId` | 删除会话和消息 |
 | `GET /model/settings` | 查询当前生效的模型或模拟状态 |
 | `GET /model/custom`、`POST /model/custom`、`POST /model/custom/clear` | 查询、保存和删除用户自定义模型配置 |
 | `POST /model/models` | 根据协议、Base URL 和密钥获取服务商模型列表，不保存输入配置 |
+
+流式发送时，每个 `delta` 事件包含文本片段，部分事件还带会话标题。以 `done` 确认保存成功；流开始后的错误通过 `error` 事件的 `status` 和 `error` 字段返回。客户端需要读取完整的结束事件，不能只判断 HTTP 状态码。
+
+会话和历史默认每页 50 条，`page` 从 1 开始，`limit` 为 1～100，重复或非法的分页参数返回 400。
+
+- `GET /chat/sessions?page=1&limit=20&sort=desc&keyword=cpp`：按标题子串筛选，按会话 ID 排序（默认 `asc`）。返回 `sessions` 和 `hasMore`。
+- `GET /chat/sessions/123/history?limit=20`：第一页取最近 20 条消息，页内从旧到新。继续向前翻时传 `beforeId=<firstId>`。
+- 增量刷新传 `afterId=<lastId>&checkpoint=<上次返回的摘要>`。消息序号只在会话内有效，不是数据库行号。若历史被清空或原有内容发生变化，`reset=true`，客户端用返回的最近一页替换旧消息。正常增量响应的 `hasMore` 表示还有新消息；向前翻页时表示还有更早消息。`page`、`beforeId`、`afterId` 互斥。
+- 两端按页获取会话和历史，约每 3 秒同步。增量同步减少网络传输；当前历史查询仍从存储读取完整会话以核对摘要。
 
 请求和响应的具体 JSON 字段可从 [ChatHandler.cpp](AIApps/ChatServer/src/chat/ChatHandler.cpp) 与前端 [index.html](AIApps/WebClient/index.html) 对照阅读。
 

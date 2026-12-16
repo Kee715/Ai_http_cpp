@@ -46,6 +46,11 @@
       <button id="createSession" class="new-session" type="button"><span aria-hidden="true">＋</span> 新建对话</button>
       <div class="sidebar-heading"><span>我的对话</span><span id="sessionCount">0</span></div>
       <nav id="sessionList" aria-label="我的对话"></nav>
+      <div class="pagination" id="sessionPages" hidden>
+        <button type="button" id="previousPage">上一页</button>
+        <span id="pageNumber"></span>
+        <button type="button" id="nextPage">下一页</button>
+      </div>
       <div class="sidebar-bottom">
         <span id="modelBadge" class="model-badge">准备就绪</span>
         <button id="openSettings" class="settings-trigger" type="button"><span aria-hidden="true">⚙</span> API 与模型配置 <span aria-hidden="true">↗</span></button>
@@ -69,6 +74,7 @@
             <button type="button" data-prompt="一起写一段更好的文字"><span class="starter-icon" aria-hidden="true">⌁</span><span><strong>打磨一段文字</strong><small>为表达找到恰好的方式</small></span><span aria-hidden="true">↗</span></button>
           </div>
         </div>
+        <button id="olderMessages" type="button" hidden>加载更早的消息</button>
         <div id="messages" class="messages" role="log" aria-label="聊天记录" aria-live="polite"></div>
       </div>
       <div class="composer-wrap">
@@ -119,9 +125,13 @@ let modelsSequence = 0;
 let modelQueryTimer;
 let hasSavedKey = false;
 let sessions = [];
+let sessionPage = 1;
 let menuSessionId = '';
 let menuTrigger;
-let historySignature = '';
+let firstId = 0;
+let lastId = 0;
+let checkpoint = '';
+let loadingOlder = false;
 let historyMessages = [];
 let pendingReply = null;
 let pendingRender = 0;
@@ -144,10 +154,10 @@ function settingsNotice(message) {
   $('settingsNotice').hidden = !message;
 }
 
-async function api(path, body) {
+async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
   const version = authVersion;
-  const options = body === undefined ? {} : {
-    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+  const options = body === undefined ? {method} : {
+    method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
   };
   const response = await fetch(path, options);
   const data = await response.json();
@@ -169,16 +179,16 @@ function showUser(username) {
   $('userAvatar').textContent = username.slice(0, 1).toUpperCase();
   selectedSession = '';
   sessions = [];
-  historySignature = '';
+  sessionPage = 1;
+  $('sessionPages').hidden = true;
   renderSessions();
-  renderHistory([]);
+  resetHistory();
   notice('');
 }
 
 function showLogin() {
   ++authVersion;
   ++sessionsSequence;
-  ++historySequence;
   ++modelSequence;
   ++customSequence;
   ++modelsSequence;
@@ -197,7 +207,8 @@ function showLogin() {
   $('question').value = '';
   selectedSession = '';
   sessions = [];
-  historySignature = '';
+  sessionPage = 1;
+  $('sessionPages').hidden = true;
   syncing = false;
   sending = false;
   pendingReply = null;
@@ -209,7 +220,7 @@ function showLogin() {
   $('send').textContent = '发送 ↑';
   $('settingsFields').disabled = false;
   renderSessions();
-  renderHistory([]);
+  resetHistory();
 }
 
 function renderSessions() {
@@ -240,10 +251,8 @@ function renderSessions() {
     item.onclick = async () => {
       if (selectedSession === id) return;
       selectedSession = id;
-      ++historySequence;
-      historySignature = '';
       renderSessions();
-      renderHistory([]);
+      resetHistory();
       try { await loadHistory(); } catch (error) { notice(error.message); }
     };
     item.oncontextmenu = event => {
@@ -353,11 +362,18 @@ function schedulePendingRender() {
   });
 }
 
+function resetHistory() {
+  ++historySequence;
+  firstId = lastId = 0;
+  checkpoint = '';
+  loadingOlder = false;
+  $('olderMessages').disabled = false;
+  $('olderMessages').hidden = true;
+  historyMessages = [];
+  renderHistory(historyMessages);
+}
+
 function renderHistory(messages) {
-  historyMessages = messages;
-  const signature = JSON.stringify(messages);
-  if (signature === historySignature) { renderPending(); return; }
-  historySignature = signature;
   const scroller = $('conversation');
   const stickToBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 64;
   const previousScroll = scroller.scrollTop;
@@ -368,50 +384,94 @@ function renderHistory(messages) {
   scroller.scrollTop = stickToBottom ? scroller.scrollHeight : previousScroll;
 }
 
-async function loadSessions() {
+async function loadSessions(page = sessionPage) {
   const version = authVersion;
   const sequence = ++sessionsSequence;
-  const result = await api('/chat/sessions');
+  const result = await api(`/chat/sessions?sort=desc&page=${page}&limit=50`);
   if (version !== authVersion || sequence !== sessionsSequence) return;
-  const previous = selectedSession;
-  const next = result.sessions ?? result.sessionIds.map(id => ({id}));
-  const changed = JSON.stringify(sessions) !== JSON.stringify(next);
-  sessions = next;
-  if (!sessions.some(session => session.id === selectedSession)) selectedSession = '';
-  if (changed || previous !== selectedSession) renderSessions();
-  if (previous !== selectedSession) {
-    historySignature = '';
-    renderHistory([]);
-    await loadHistory();
+  if (!result.sessions.length && page > 1) return loadSessions(page - 1);
+  sessionPage = page;
+  $('sessionPages').hidden = page === 1 && !result.hasMore;
+  $('pageNumber').textContent = page;
+  $('previousPage').disabled = page <= 1;
+  $('nextPage').disabled = !result.hasMore;
+  if (JSON.stringify(sessions) === JSON.stringify(result.sessions)) return;
+  sessions = result.sessions;
+  if (selectedSession && !sessions.some(session => session.id === selectedSession)) {
+    selectedSession = '';
+    resetHistory();
   }
+  renderSessions();
 }
+
+$('previousPage').onclick = () => loadSessions(sessionPage - 1).catch(error => notice(error.message));
+$('nextPage').onclick = () => loadSessions(sessionPage + 1).catch(error => notice(error.message));
 
 async function createSession(version) {
   const result = await api('/chat/sessions', {});
   if (version !== authVersion) return '';
   if (!result.sessionId) throw new Error('无法创建新对话');
   ++sessionsSequence;
+  if (sessionPage !== 1) sessions = [];
+  sessionPage = 1;
+  $('sessionPages').hidden = true;
   if (!sessions.some(session => session.id === result.sessionId))
-    sessions.push({id: result.sessionId, title: result.title});
+    sessions.unshift({id: result.sessionId, title: result.title});
   selectedSession = result.sessionId;
-  ++historySequence;
-  historySignature = '';
   renderSessions();
-  renderHistory([]);
+  resetHistory();
   return selectedSession;
 }
 
-async function loadHistory() {
-  const version = authVersion;
-  const sequence = ++historySequence;
+async function loadHistory(older = false) {
   const id = selectedSession;
-  if (!id) { renderHistory([]); return; }
-  const result = await api('/chat/history', {sessionId: id});
-  if (version !== authVersion || sequence !== historySequence || id !== selectedSession) return;
-  if (pendingReply?.id === id && result.messages.length >= pendingReply.historyLength + 2 &&
-      result.messages.at(-2)?.content === pendingReply.question) return;
-  renderHistory(result.messages);
+  if (!id || loadingOlder || pendingReply?.id === id) return;
+  const sequence = ++historySequence;
+  const append = !older && !!checkpoint;
+  const query = new URLSearchParams({limit: 50});
+  if (older) {
+    loadingOlder = true;
+    $('olderMessages').disabled = true;
+    query.set('beforeId', firstId);
+  } else if (append) {
+    query.set('afterId', lastId);
+    query.set('checkpoint', checkpoint);
+  }
+  try {
+    const result = await api(`/chat/sessions/${id}/history?${query}`);
+    if (sequence !== historySequence || id !== selectedSession || pendingReply?.id === id) return;
+    const scroller = $('conversation');
+    const previousHeight = scroller.scrollHeight;
+    const previousTop = scroller.scrollTop;
+    if (older) {
+      if (!result.messages.length) { $('olderMessages').hidden = true; return; }
+      historyMessages = [...result.messages, ...historyMessages];
+      firstId = result.firstId;
+    } else {
+      lastId = result.lastId;
+      checkpoint = result.checkpoint;
+      if (append && !result.reset) {
+        if (!result.messages.length) return;
+        if (!firstId) firstId = result.firstId;
+        historyMessages.push(...result.messages);
+      } else {
+        firstId = result.firstId;
+        historyMessages = result.messages;
+      }
+    }
+    $('olderMessages').hidden = firstId <= 1;
+    renderHistory(historyMessages);
+    if (older) scroller.scrollTop = previousTop + scroller.scrollHeight - previousHeight;
+    if (append && !result.reset && result.hasMore) await loadHistory();
+  } finally {
+    if (older && sequence === historySequence) {
+      loadingOlder = false;
+      $('olderMessages').disabled = false;
+    }
+  }
 }
+
+$('olderMessages').onclick = () => loadHistory(true).catch(error => notice(error.message));
 
 async function streamAnswer(id, question, version) {
   const response = await fetch('/chat/stream', {
@@ -655,14 +715,13 @@ $('deleteSession').onclick = async () => {
   const version = authVersion;
   deletingSession = true;
   try {
-    await api('/chat/delete', {sessionId: id});
+    await api(`/chat/sessions/${id}`, undefined, 'DELETE');
     if (version !== authVersion) return;
     ++sessionsSequence;
     sessions = sessions.filter(session => session.id !== id);
     if (selectedSession === id) {
       selectedSession = '';
-      ++historySequence;
-      renderHistory([]);
+      resetHistory();
     }
     renderSessions();
   } catch (error) { if (version === authVersion) notice(error.message); }
@@ -690,7 +749,7 @@ $('chatForm').onsubmit = async event => {
   let id = selectedSession;
   notice('');
   sending = true;
-  pendingReply = {id, question, answer: '', historyLength: historyMessages.length};
+  pendingReply = {id, question, answer: ''};
   renderPending();
   $('send').disabled = true;
   $('createSession').disabled = true;
@@ -710,7 +769,7 @@ $('chatForm').onsubmit = async event => {
     pendingReply = null;
     if ($('question').value === question) $('question').value = '';
     if (selectedSession === id) {
-      ++historySequence;
+      // 先显示本地回复；同步时只把已确认的历史与服务器增量合并。
       renderHistory([...historyMessages, {role: 'user', content: question}, {role: 'assistant', content: reply.answer}]);
       loadHistory().catch(error => {
         if (version === authVersion && selectedSession === id) notice('同步失败：' + error.message);

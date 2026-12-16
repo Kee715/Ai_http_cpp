@@ -50,7 +50,7 @@ int main() {
         require(anthropicStream.finish().at("content") == "**bold**", "Anthropic final text differs from its delta");
         const json::object function{{"name", "get_time"}, {"description", "time"},
             {"parameters", json::object{{"type", "object"}, {"properties", json::object{}}}}};
-        json::object request{{"model", "test-model"}, {"stream", false},
+        json::object request{{"model", "test-model"}, {"stream", true},
             {"messages", json::array{
                 json::object{{"role", "system"}, {"content", "instructions"}},
                 json::object{{"role", "user"}, {"content", "time?"}}}},

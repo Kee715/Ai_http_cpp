@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -9,11 +10,15 @@
 class HttpRequest {
 public:
     using Fields = std::unordered_map<std::string, std::string>;
+    using QueryParams = std::unordered_map<std::string, std::vector<std::string>>;
 
     const std::string& method() const { return method_; }
     const std::string& path() const { return path_; }
     const std::string& version() const { return version_; }
     const std::string& query() const { return query_; } // 问号之后的原始查询字符串
+    const QueryParams& queryParams() const { return queryParams_; }
+    // 返回第一个解码后的值；要区分缺失、空值或重复参数，使用 queryParams()。
+    const std::string& getQueryParam(const std::string& name) const;
     const std::string& body() const { return body_; }
     const Fields& pathParams() const { return pathParams_; } // 参数名 → 路径中的值
     const Fields& headers() const { return headers_; }
@@ -33,14 +38,16 @@ private:
     HttpRequest() = default;
 
     void storeHeader(std::string name, std::string value);
+    bool storeQuery(std::string_view query);
 
     std::string method_;
     std::string path_;
     std::string version_;
     std::string query_;
-    std::string body_;
-    Fields pathParams_;
-    Fields headers_;
+    QueryParams queryParams_;
+    std::string body_;//请求体
+    Fields pathParams_;//路径参数
+    Fields headers_;//请求头
     Fields cookies_;
-    std::optional<std::vector<std::string>> requestedHeaderNames_{std::in_place};
+    std::optional<std::vector<std::string>> requestedHeaderNames_{std::in_place};//直接构造了一个空vector
 };

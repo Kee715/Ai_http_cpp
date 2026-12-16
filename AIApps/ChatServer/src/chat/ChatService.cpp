@@ -16,7 +16,7 @@ std::string ChatService::ask(const std::vector<ChatMessage>& history, const Tool
             const auto answer = history.back().content == "现在几点？"
                 ? "[模拟模型使用工具] 当前服务器时间：" + tools.invoke("get_time", {})
                 : "[模拟AI]收到你的消息" + history.back().content + "此前消息数： " + std::to_string(history.size() - 1);
-            if (onText) onText(answer);
+            onText(answer);
             return answer;
         }
         return AIClient(config_).ask(history, tools, onText);

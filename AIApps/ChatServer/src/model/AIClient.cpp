@@ -18,8 +18,7 @@ constexpr std::size_t maxArgumentBytes = 4096;
 boost::json::object requestMessage(const UserModelConfig& config, const boost::json::object& payload,
                                    const ModelTextSink& onText) {
     const auto encoded = encodeModelRequest(config.protocol, payload);
-    if (onText) return streamModelMessage(config, encoded, onText);
-    return decodeModelResponse(config.protocol, requestModelJson(config, ModelOperation::Chat, &encoded));
+    return streamModelMessage(config, encoded, onText);
 }
 
 // 从 JSON 对象读取一个必需的非空字符串字段。
@@ -117,7 +116,7 @@ std::string AIClient::ask(
     for (const auto& item : history)
         messages.push_back(json::object{{"role", item.role}, {"content", item.content}});
     json::object payload{{"model", config_.model}, {"messages", std::move(messages)},
-                         {"stream", static_cast<bool>(onText)},
+                         {"stream", true},
                          {"tools", toolDefinitions(webEnabled, knowledgeEnabled)}, {"tool_choice", "auto"}};
 
     std::set<Candidate> discovered;
@@ -129,9 +128,8 @@ std::string AIClient::ask(
     // 最多三轮工具执行，再请求一次最终回答，避免循环调用。
     for (int round = 0; round <= maxToolRounds; ++round) {
         if (round == maxToolRounds) payload["tool_choice"] = "none";
-        ModelTextSink emit;
         bool roundStarted = false;
-        if (onText) emit = [&](const std::string& text) {
+        const auto emit = [&](const std::string& text) {
             if (!roundStarted && !streamedAnswer.empty()) {
                 streamedAnswer += "\n\n";
                 onText("\n\n");
@@ -142,10 +140,10 @@ std::string AIClient::ask(
         };
         auto message = requestMessage(config_, payload, emit);
         const auto* value = message.if_contains("tool_calls");
-        if (!value || value->is_null()) return onText && roundStarted ? streamedAnswer : requiredString(message, "content");
+        if (!value || value->is_null()) return roundStarted ? streamedAnswer : requiredString(message, "content");
         if (!value->is_array()) throw std::runtime_error("invalid tool calls");
         const auto& calls = value->as_array();
-        if (calls.empty()) return onText && roundStarted ? streamedAnswer : requiredString(message, "content");
+        if (calls.empty()) return roundStarted ? streamedAnswer : requiredString(message, "content");
         if (round == maxToolRounds || calls.size() > maxToolCalls || totalCalls + calls.size() > maxTotalCalls)
             throw std::runtime_error("tool call limit exceeded");
         totalCalls += calls.size();

@@ -7,12 +7,12 @@ namespace httpSyntax {
 
 // HTTP 可选空白只有空格和水平制表符，保留值内部的空白。
 inline std::string_view trim(std::string_view value) {
-    const auto first = value.find_first_not_of(" \t");
+    const auto first = value.find_first_not_of(" \t");//空格或者制表符
     if (first == std::string_view::npos) return {};
     return value.substr(first, value.find_last_not_of(" \t") - first + 1);
 }
 
-inline std::string lower(std::string_view text) {
+inline std::string lower(std::string_view text) {//文本转小写
     std::string result(text);
     for (char& c : result) {
         if (c >= 'A' && c <= 'Z') c += 'a' - 'A';

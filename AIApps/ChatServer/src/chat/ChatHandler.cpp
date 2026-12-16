@@ -6,6 +6,9 @@
 
 #include <boost/json.hpp>
 #include <openssl/rand.h>
+#include <openssl/evp.h>
+#include <algorithm>
+#include <utility>
 
 #include <exception>
 #include <string>
@@ -61,30 +64,6 @@ bool stringField(
 
     return true;
 }
-/**
- * 动态路由直接取路径参数，其他接口从 JSON 正文读取 sessionId。
- *
- * 正文不是合法 JSON 对象，或 sessionId 不合法时返回 false。
- */
-bool readSessionId(
-    const HttpRequest& request,
-    std::string& sessionId
-){
-    const auto& params = request.pathParams();
-    const auto it = params.find("sessionId");
-    if (it != params.end()) {
-        sessionId = it->second;
-        return !sessionId.empty();
-    }
-
-    boost::system::error_code ec;
-
-    const auto data = boost::json::parse(request.body(),ec);
-
-    return !ec&&data.is_object()&&
-            stringField(data.as_object(),"sessionId",sessionId);
-}
-
 HttpResponse invalidBody(){
     return HttpResponse(
         400,
@@ -140,21 +119,49 @@ HttpResponse modelInputError(const ModelConfigInputError& error) {
     return HttpResponse(400, "Bad Request", boost::json::serialize(boost::json::object{{"error", error.what()}}));
 }
 
-HttpResponse modelResponse(const boost::json::object& body) {
+HttpResponse privateResponse(const boost::json::object& body) {
     HttpResponse response(200, "OK", boost::json::serialize(body));
     response.addHeader("Cache-Control", "no-store");
     return response;
 }
 
+HttpResponse invalidQuery() {
+    return HttpResponse(400, "Bad Request", R"({"error":"invalid query parameters"})");
+}
+
+// 数据库整批替换历史时行号会改变。用消息序号和此前内容的摘要确认客户端的同步位置。
+std::string historyCheckpoint(const std::vector<ChatMessage>& messages, std::size_t end) {
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    if (!ctx || EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) != 1)
+        throw std::runtime_error("cannot initialize history digest");
+    const auto add = [&](const std::string& text) {
+        const auto length = std::to_string(text.size()) + ":";
+        if (EVP_DigestUpdate(ctx.get(), length.data(), length.size()) != 1 ||
+            EVP_DigestUpdate(ctx.get(), text.data(), text.size()) != 1)
+            throw std::runtime_error("cannot update history digest");
+    };
+    for (std::size_t i = 0; i < end; ++i) {
+        add(messages[i].role);
+        add(messages[i].content);
+    }
+    unsigned char bytes[EVP_MAX_MD_SIZE];
+    unsigned length;
+    if (EVP_DigestFinal_ex(ctx.get(), bytes, &length) != 1)
+        throw std::runtime_error("cannot finish history digest");
+    std::string digest;
+    constexpr char hex[] = "0123456789abcdef";
+    for (unsigned i = 0; i < length; ++i) {
+        digest += hex[bytes[i] >> 4];
+        digest += hex[bytes[i] & 15];
+    }
+    return digest;
+}
+
 HttpResponse customModelResponse(const UserModelConfig& config, bool configured) {
-    return modelResponse({{"configured", configured}, {"baseUrl", config.baseUrl}, {"model", config.model},
+    return privateResponse({{"configured", configured}, {"baseUrl", config.baseUrl}, {"model", config.model},
                           {"hasKey", configured}, {"protocol", protocolName(config.protocol)}});
 }
 }//namespace
-// curl --noproxy '*' -i http://127.0.0.1:8080/chat/send \
-//   -H 'Content-Type: application/json' \
-//   -d '{"question":"什么是 HTTP？"}'
-
 
 HttpResponse ChatHandler::getModelSettings(
     const HttpRequest&,
@@ -164,7 +171,7 @@ HttpResponse ChatHandler::getModelSettings(
         std::lock_guard<std::mutex> lock(stateMutex_);
         UserModelConfig config;
         const bool configured = UserModelConfigStore::load(username, config);
-        return modelResponse({{"mode", configured ? "custom" : "mock"},
+        return privateResponse({{"mode", configured ? "custom" : "mock"},
                               {"source", configured ? "user" : "default"}, {"model", config.model}});
     } catch (const std::exception&) {
         return HttpResponse(503, "Service Unavailable", R"({"error":"model config unavailable"})");
@@ -269,26 +276,20 @@ HttpResponse ChatHandler::createSession(const HttpRequest& request,const std::st
     }
 }
 
-HttpResponse ChatHandler::listSessions(const HttpRequest& request,const std::string& username){
-    std::lock_guard<std::mutex> lock(stateMutex_);
-    boost::json::array ids;
-    boost::json::array entries;
-
-    for (const auto& session : sessions_.list(username)) {
-        ids.emplace_back(session.id);
-        entries.emplace_back(boost::json::object{{"id", session.id}, {"title", session.title}});
+HttpResponse ChatHandler::listSessions(const HttpRequest& request, const std::string& username) {
+    const auto query = SessionQuery::parse(request);
+    if (!query) return invalidQuery();
+    std::vector<ChatSessionSummary> sessions;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        sessions = sessions_.list(username, *query);
     }
-
-    boost::json::object result;
-
-    result["sessionIds"]=ids;
-    result["sessions"] = entries;
-
-    return HttpResponse(
-        200,
-        "OK",
-        boost::json::serialize(result)
-    );
+    const bool more = sessions.size() > query->page.limit;
+    if (more) sessions.pop_back();
+    boost::json::array entries;
+    for (const auto& session : sessions)
+        entries.emplace_back(boost::json::object{{"id", session.id}, {"title", session.title}});
+    return privateResponse({{"sessions", std::move(entries)}, {"hasMore", more}});
 }
 
 // 同一个会话的问答和清空操作必须串行，避免旧快照覆盖新消息。
@@ -306,83 +307,66 @@ std::shared_ptr<std::mutex> ChatHandler::sessionMutex(const std::string& id) {
     return mutex;
 }
 
-HttpResponse ChatHandler::handle(const HttpRequest& request, const std::string& username) {
-    return completeChat(request, username, {});
-}
-
 HttpResponse ChatHandler::stream(const HttpRequest& request, const std::string& username) {
+    boost::system::error_code ec;
+    const auto data = boost::json::parse(request.body(), ec);
+    std::string sessionId, text;
+    if (ec || !data.is_object() ||
+        !stringField(data.as_object(), "sessionId", sessionId) ||
+        !stringField(data.as_object(), "question", text)) return invalidBody();
+    if (!ChatSessionManager::validId(sessionId)) return missingSession();
+
     HttpResponse response(200, "OK", "");
     response.setContentType("application/x-ndjson; charset=utf-8");
     response.addHeader("Cache-Control", "no-store");
     response.addHeader("X-Accel-Buffering", "no");
-    response.setStream([this, request, username](const HttpResponse::StreamWriter& write) {
-        const auto event = [&](const boost::json::object& body) { write(boost::json::serialize(body) + "\n"); };
+    response.setStream([this, sessionId, text, username](const HttpResponse::StreamWriter& write) {
         try {
-            const auto result = completeChat(request, username, [&](const std::string& text) {
-                event({{"type", "delta"}, {"text", text}});
-            }, [&](const std::string& title) {
-                event({{"type", "delta"}, {"text", ""}, {"title", title}});
-            });
-            auto body = boost::json::parse(result.body()).as_object();
-            body["type"] = result.status() == 200 ? "done" : "error";
-            if (result.status() != 200) body["status"] = result.status();
-            event(body);
+            sendReply(sessionId, text, username, write);
         } catch (const ChatStorageError&) {
-            event({{"type", "error"}, {"status", 503}, {"error", "chat storage unavailable"}});
+            write(R"({"type":"error","status":503,"error":"chat storage unavailable"})" "\n");
         } catch (const std::exception&) {
-            event({{"type", "error"}, {"status", 500}, {"error", "request failed"}});
+            write(R"({"type":"error","status":500,"error":"request failed"})" "\n");
         }
     });
     return response;
 }
 
-HttpResponse ChatHandler::completeChat(const HttpRequest& request, const std::string& username,
-                                       const std::function<void(const std::string&)>& onText,
-                                       const std::function<void(const std::string&)>& onTitle) {
-     boost::system::error_code ec;
-
-    const auto data =boost::json::parse(request.body(), ec);//请求解析为json
-
-    std::string sessionId;
-    std::string text;
-
-    if (ec || !data.is_object()||
-        !stringField(data.as_object(),"sessionId",sessionId)||
-        !stringField(data.as_object(),"question",text)) {
-        return invalidBody();
-    }
-
-    // 无效 ID 不进入锁表；具体范围和归属仍由会话管理器验证。
-    if (sessionId.size() > 20 || sessionId.front() == '0' ||
-        sessionId.find_first_not_of("0123456789") != std::string::npos) return missingSession();
+// 响应头已经发出，后续结果和错误都通过同一条 NDJSON 流发送。
+void ChatHandler::sendReply(const std::string& sessionId, const std::string& text,
+                            const std::string& username, const HttpResponse::StreamWriter& write) {
+    const auto emit = [&](const boost::json::object& event) {
+        write(boost::json::serialize(event) + "\n");
+    };
+    const auto fail = [&](int status, const char* message) {
+        emit({{"type", "error"}, {"status", status}, {"error", message}});
+    };
+    const auto onText = [&](const std::string& delta) {
+        emit({{"type", "delta"}, {"text", delta}});
+    };
     const auto sessionGuard = sessionMutex(sessionId);
-    std::unique_lock<std::mutex> serial(*sessionGuard);
+    std::lock_guard<std::mutex> serial(*sessionGuard);
     std::vector<ChatMessage> pending;
     std::optional<std::string> title;
     {
-        // 保护共享的会话容器；复制历史后立即释放，不持锁等待模型。
+        // 复制历史后立即释放共享锁，不持锁等待模型。
         std::lock_guard<std::mutex> lock(stateMutex_);
         auto* session = sessions_.find(sessionId, username);
-        if (!session) return missingSession();
+        if (!session) return fail(404, "session not found");
         title = sessions_.setInitialTitle(*session, text);
-        if (!title) return missingSession();
+        if (!title) return fail(404, "session not found");
         pending = session->messages;
     }
-    pending.push_back({"user",text});
-    if (onTitle) onTitle(*title);
+    pending.push_back({"user", text});
+    emit({{"type", "delta"}, {"text", ""}, {"title", *title}});
 
     std::string answer;
-    
-    if(text=="/time"){
-        try{
-            answer = "当前服务时间： "+ tools_.invoke("get_time",{});
-            if (onText) onText(answer);
-        }catch (const std::exception&) {
-            return HttpResponse(
-                503,
-                "Service Unavailable",
-                R"({"error":"tool unavailable"})"
-            );
+    if (text == "/time") {
+        try {
+            answer = "当前服务时间： " + tools_.invoke("get_time", {});
+            onText(answer);
+        } catch (const std::exception&) {
+            return fail(503, "tool unavailable");
         }
     } else {
         try {
@@ -392,41 +376,16 @@ HttpResponse ChatHandler::completeChat(const HttpRequest& request, const std::st
             }();
             answer = service.ask(pending, tools_, onText);
         } catch (const AIConfigError& error) {
-            boost::json::object body;
-
-            body["error"] = error.what();
-
-            return HttpResponse(
-                503,
-                "Service Unavailable",
-                boost::json::serialize(body)
-            );
+            return fail(503, error.what());
         } catch (const AIRequestError&) {
-            return HttpResponse(
-                502,
-                "Bad Gateway",
-                R"({"error":"AI request failed"})"
-            );
+            return fail(502, "AI request failed");
         }
     }
 
-    pending.push_back({"assistant",answer});
-
-    boost::json::object result;
-
-    result["success"] = true;
-    result["sessionId"] = sessionId;
-    result["answer"] = answer;
-    result["title"] = *title;
-    HttpResponse response(
-        200,
-        "OK",
-        boost::json::serialize(result)
-    );
-
+    pending.push_back({"assistant", answer});
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
-        if (!sessions_.save(sessionId, username, pending)) return missingSession();
+        if (!sessions_.save(sessionId, username, pending)) return fail(404, "session not found");
     }
 
     // 聊天保存成功后，按配置尝试发布事件。
@@ -447,82 +406,70 @@ HttpResponse ChatHandler::completeChat(const HttpRequest& request, const std::st
         }
     }
 
-    return response;
+    emit({{"type", "done"}, {"sessionId", sessionId}, {"answer", answer}, {"title", *title}});
 }
 
-HttpResponse ChatHandler::history(const HttpRequest& request,const std::string& username){
-    std::string sessionId;
+HttpResponse ChatHandler::history(const HttpRequest& request, const std::string& username) {
+    const auto& id = request.pathParams().at("sessionId");
+    const auto query = HistoryQuery::parse(request);
+    if (!query) return invalidQuery();
 
-    if(!readSessionId(request,sessionId)){
-        return invalidBody();
+    std::unique_lock<std::mutex> lock(stateMutex_);
+    const auto* session = sessions_.find(id, username);
+    if (!session) return missingSession();
+    const auto& messages = session->messages;
+    const auto total = messages.size();
+    const auto limit = query->page.limit;
+    const auto after = query->afterId.value_or(0);
+    bool reset = after > total;
+    std::string checkpoint;
+    if (!reset && !query->checkpoint.empty()) {
+        checkpoint = historyCheckpoint(messages, after);
+        reset = checkpoint != query->checkpoint;
     }
 
-    std::lock_guard<std::mutex> lock(stateMutex_);
-    const auto* session = sessions_.find(sessionId,username);
-
-    if(!session){
-        return missingSession();
+    // [begin, end) 始终按消息原顺序返回。第一页从最近的消息向前取。
+    std::size_t begin, end;
+    const bool incremental = query->afterId && !reset;
+    if (incremental) {
+        begin = after;
+        end = begin + std::min(limit, total - begin);
+    } else {
+        end = query->beforeId ? std::min(total, *query->beforeId - 1)
+                              : total - std::min(total, query->page.offset);
+        begin = end - std::min(limit, end);
     }
-    
+
+    if (checkpoint.empty() || end != after || reset) checkpoint = historyCheckpoint(messages, end);
     boost::json::array entries;
-
-    for(const auto& item:session->messages){
-        boost::json::object entry;
-
-        entry["role"] = item.role;
-        entry["content"] = item.content;
-
-        entries.push_back(entry);
+    for (auto i = begin; i < end; ++i) {
+        const auto& item = messages[i];
+        entries.emplace_back(boost::json::object{{"role", item.role}, {"content", item.content}});
     }
-
-    boost::json::object result;
-
-    result["sessionId"]=sessionId;
-    result["messages"]=entries;
-    result["title"] = session->title.empty() ? newChatTitle : session->title;
-
-    return HttpResponse(
-        200,
-        "OK",
-        boost::json::serialize(result)
-    );
+    const auto title = session->title.empty() ? newChatTitle : session->title;
+    lock.unlock();
+    return privateResponse({{"sessionId", id}, {"title", title}, {"messages", std::move(entries)},
+                            {"firstId", begin == end ? 0 : begin + 1}, {"lastId", end},
+                            {"checkpoint", checkpoint}, {"reset", reset},
+                            {"hasMore", incremental ? end < total : begin > 0}});
 }
 
 HttpResponse ChatHandler::remove(const HttpRequest& request, const std::string& username) {
-    std::string sessionId;
-    if (!readSessionId(request, sessionId)) return invalidBody();
-    if (sessionId.size() > 20 || sessionId.front() == '0' ||
-        sessionId.find_first_not_of("0123456789") != std::string::npos) return missingSession();
-    const auto sessionGuard = sessionMutex(sessionId);
-    std::lock_guard<std::mutex> serial(*sessionGuard);
+    const auto& id = request.pathParams().at("sessionId");
+    if (!ChatSessionManager::validId(id)) return missingSession();
+    const auto guard = sessionMutex(id);
+    std::lock_guard<std::mutex> serial(*guard);
     std::lock_guard<std::mutex> lock(stateMutex_);
-    if (!sessions_.remove(sessionId, username)) return missingSession();
+    if (!sessions_.remove(id, username)) return missingSession();
     return HttpResponse(200, "OK", R"({"success":true})");
 }
 
-HttpResponse ChatHandler::clear(const HttpRequest& request,const std::string& username) {
-
-     std::string sessionId;
-
-    if (!readSessionId(request, sessionId)) {
-        return invalidBody();
-    }
-
-    if (sessionId.size() > 20 || sessionId.front() == '0' ||
-        sessionId.find_first_not_of("0123456789") != std::string::npos) return missingSession();
-    const auto sessionGuard = sessionMutex(sessionId);
-    std::unique_lock<std::mutex> serial(*sessionGuard);
+HttpResponse ChatHandler::clear(const HttpRequest& request, const std::string& username) {
+    const auto& id = request.pathParams().at("sessionId");
+    if (!ChatSessionManager::validId(id)) return missingSession();
+    const auto guard = sessionMutex(id);
+    std::lock_guard<std::mutex> serial(*guard);
     std::lock_guard<std::mutex> lock(stateMutex_);
-    auto* session = sessions_.find(sessionId,username);
-    if (!session) return missingSession();
-
-    if (!sessions_.save(sessionId, username, {})) {
-        return missingSession();
-    }
-
-    return HttpResponse(
-        200,
-        "OK",
-        R"({"success":true})"
-    );
+    if (!sessions_.save(id, username, {})) return missingSession();
+    return HttpResponse(200, "OK", R"({"success":true})");
 }

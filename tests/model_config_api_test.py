@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Exercise protocol configuration, key reuse and model discovery validation."""
 import argparse
-import http.client
+from functools import partial
+import chat_api
 import json
 import os
 import socket
@@ -15,20 +16,7 @@ parser.add_argument("--server", default="./build-qt/ai_http_server")
 parser.add_argument("--port", type=int, default=18083)
 args = parser.parse_args()
 
-def request(method, path, body=None, cookie=None):
-    connection = http.client.HTTPConnection("127.0.0.1", args.port, timeout=20)
-    headers = {}
-    if body is not None:
-        body = json.dumps(body).encode()
-        headers["Content-Type"] = "application/json"
-    if cookie:
-        headers["Cookie"] = cookie
-    try:
-        connection.request(method, path, body, headers)
-        response = connection.getresponse()
-        return response.status, json.loads(response.read()), response.getheader("Set-Cookie")
-    finally:
-        connection.close()
+request = partial(chat_api.request, args.port)
 
 with socket.socket() as probe:
     probe.bind(("127.0.0.1", args.port))
@@ -61,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix="ai-model-api-") as directory:
         status, session, _ = request("POST", "/chat/sessions", {}, cookie)
         assert status == 200
         question = {"sessionId": session["sessionId"], "question": "hello"}
-        status, answer, _ = request("POST", "/chat/send", question, cookie)
+        status, answer, _ = request("POST", "/chat/stream", question, cookie)
         assert status == 200 and answer["answer"].startswith("[模拟AI]")
         secret = "fixture-secret-never-return"
         connection = {"baseUrl": "https://api.example.com/v1", "model": "fixture-model", "apiKey": secret}
@@ -87,7 +75,8 @@ with tempfile.TemporaryDirectory(prefix="ai-model-api-") as directory:
         modified["protocol"] = "openai_chat_completions"
         path.write_text(json.dumps(modified))
         assert request("GET", "/model/custom", cookie=cookie)[0] == 503
-        assert request("POST", "/chat/send", question, cookie)[0] == 503
+        status, failure, _ = request("POST", "/chat/stream", question, cookie)
+        assert status == 200 and failure["type"] == "error" and failure["status"] == 503
         path.write_text(original)
         assert request("GET", "/model/custom", cookie=cookie)[0] == 200
         for invalid in [
@@ -104,11 +93,12 @@ with tempfile.TemporaryDirectory(prefix="ai-model-api-") as directory:
         assert request("GET", "/health")[0] == 200
         unreachable = dict(connection, baseUrl="https://localhost.localdomain/v1")
         assert request("POST", "/model/custom", unreachable, cookie)[0] == 200
-        assert request("POST", "/chat/send", question, cookie)[0] == 502
+        status, failure, _ = request("POST", "/chat/stream", question, cookie)
+        assert status == 200 and failure["type"] == "error" and failure["status"] == 502
         assert request("POST", "/model/custom/clear", {}, cookie)[0] == 200
         assert not request("GET", "/model/custom", cookie=cookie)[1]["configured"]
         assert request("GET", "/model/settings", cookie=cookie)[1]["mode"] == "mock"
-        status, answer, _ = request("POST", "/chat/send", question, cookie)
+        status, answer, _ = request("POST", "/chat/stream", question, cookie)
         assert status == 200 and answer["answer"].startswith("[模拟AI]")
         print("PASS: automatic model selection, mock fallback, key protection and model discovery validation")
     finally:

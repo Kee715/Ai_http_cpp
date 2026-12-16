@@ -108,12 +108,6 @@ boost::json::object performModelRequest(const UserModelConfig& config, ModelOper
 }
 }
 
-boost::json::object requestModelJson(const UserModelConfig& config, ModelOperation operation,
-    const boost::json::object* payload, const std::string& cursor) {
-    bool usedStream = false;
-    return performModelRequest(config, operation, payload, cursor, nullptr, usedStream);
-}
-
 boost::json::object streamModelMessage(const UserModelConfig& config,
     const boost::json::object& payload, const ModelTextSink& onText) {
     ModelStream stream(config.protocol, onText);
@@ -132,7 +126,8 @@ std::vector<ModelInfo> listAvailableModels(const UserModelConfig& config) {
     std::set<std::string> cursors;
     std::string cursor;
     for (int page = 0; page < 5; ++page) {
-        const auto response = requestModelJson(config, ModelOperation::ListModels, nullptr, cursor);
+        bool usedStream = false;
+        const auto response = performModelRequest(config, ModelOperation::ListModels, nullptr, cursor, nullptr, usedStream);
         const auto* data = response.if_contains("data");
         if (!data || !data->is_array()) throw std::runtime_error("invalid model list");
         for (const auto& value : data->as_array()) {

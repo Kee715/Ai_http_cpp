@@ -153,9 +153,7 @@ void HttpServer::onMessage(
         return;
     }
 
-    // 请求解析完成后交给路由器。
-    //const HttpResponse response = router_.route(context->request());
-     // 当前框架仍然是一个连接处理一个请求。
+    // 当前框架仍然是一个连接处理一个请求。
     // 先标记，确保连接恢复读取后不会重复执行同一请求。
     context->markHandled();
     buffer->retrieveAll();

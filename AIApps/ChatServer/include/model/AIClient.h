@@ -12,7 +12,7 @@ public:
     explicit AIClient(const UserModelConfig& config);
 
     std::string ask(const std::vector<ChatMessage>& history, const ToolRegistry& tools,
-                    const ModelTextSink& onText = {}) const;
+                    const ModelTextSink& onText) const;
 private:
     UserModelConfig config_;
 };

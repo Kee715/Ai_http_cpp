@@ -28,12 +28,13 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    enum class Method { Get, Post, Delete };
     using Callback = std::function<void(const QJsonObject &)>;
     void buildLogin();
     void buildChat();
     void buildSettings();
     void request(const QString &path, const QJsonObject &body, Callback callback,
-                 bool post = true, bool silent = false, std::function<void()> finished = {},
+                 Method method = Method::Post, bool silent = false, std::function<void()> finished = {},
                  std::function<void(const QString &)> failed = {});
     void authenticate(bool registration);
     void showLogin();
@@ -44,14 +45,14 @@ private:
     void setSavedKey(bool saved);
     void fetchModels(bool explicitRequest = true);
     void invalidateModels();
-    void loadSessions();
+    void loadSessions(int page);
     QListWidgetItem *addSessionItem(const QString &id, const QString &title);
     QListWidgetItem *findSessionItem(const QString &id) const;
     void refreshSessionTitle(QListWidgetItem *item);
     void updateSessionTitle(const QString &id, const QString &title);
     void createSession(std::function<void(const QString &)> onCreated);
-    void loadHistory(bool silent = true);
-    void renderHistory(const QJsonArray &messages);
+    void loadHistory(bool silent = true, bool older = false);
+    void renderHistory(const QJsonArray &messages, bool older = false);
     QWidget *appendMessage(bool isUser, const QString &content);
     void renderPendingReply();
     void selectCurrentSession();
@@ -84,7 +85,13 @@ private:
     QString pendingSession_;
     QString pendingQuestion_;
     QString pendingAnswer_;
-    int pendingHistoryLength_ = 0;
+    int sessionPage_ = 1;
+    int firstId_ = 0;
+    int lastId_ = 0;
+    QString checkpoint_;
+    QPushButton *previousPage_ = nullptr;
+    QPushButton *nextPage_ = nullptr;
+    QPushButton *olderMessages_ = nullptr;
     QStackedWidget *pages_ = nullptr;
     QStackedWidget *conversation_ = nullptr;
     QDialog *settings_ = nullptr;

@@ -18,7 +18,7 @@ class ChatService {
 public:
     explicit ChatService(const std::string& username);
     std::string ask(const std::vector<ChatMessage>& history, const ToolRegistry& tools,
-                    const ModelTextSink& onText = {}) const;
+                    const ModelTextSink& onText) const;
 private:
     UserModelConfig config_;
     bool configured_ = false;

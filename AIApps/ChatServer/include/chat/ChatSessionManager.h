@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/ChatMessage.h"
+#include "chat/ChatQuery.h"
 
 #include <cstdint>
 #include <map>
@@ -34,12 +35,13 @@ class ChatSessionManager{
 public:
 
     ChatSessionManager();
+    static bool validId(const std::string& id);
 
     std::string create(const std::string& owner);
 
     ChatSession* find(const std::string& id,const std::string& owner);
 
-    std::vector<ChatSessionSummary> list(const std::string& owner) const;
+    std::vector<ChatSessionSummary> list(const std::string& owner, const SessionQuery& query) const;
 
     std::optional<std::string> setInitialTitle(ChatSession& session, std::string_view prompt);
     bool save(const std::string& id,const std::string& owner,const std::vector<ChatMessage>& messages);

@@ -1,4 +1,5 @@
 #include "ChatWindow.h"
+#include <utility>
 
 #include <QComboBox>
 #include <QDialog>
@@ -123,7 +124,7 @@ ChatWindow::ChatWindow(const QUrl &serverUrl) : serverUrl_(serverUrl) {
     auto *timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, [this] {
         if (pages_->currentIndex() != 1) return;
-        if (!sessionsLoading_) loadSessions();
+        if (!sessionsLoading_) loadSessions(sessionPage_);
         if (!historyLoading_ && !sessionId().isEmpty()) loadHistory();
         loadModel();
     });
@@ -216,6 +217,14 @@ void ChatWindow::buildChat() {
     sessions_->setContextMenuPolicy(Qt::CustomContextMenu);
     sessions_->viewport()->installEventFilter(this);
     sideLayout->addWidget(sessions_, 1);
+    auto *pagination = new QHBoxLayout;
+    previousPage_ = button("上一页", "previousPage");
+    nextPage_ = button("下一页", "nextPage");
+    pagination->addWidget(previousPage_);
+    pagination->addWidget(nextPage_);
+    sideLayout->addLayout(pagination);
+    connect(previousPage_, &QPushButton::clicked, this, [this] { loadSessions(sessionPage_ - 1); });
+    connect(nextPage_, &QPushButton::clicked, this, [this] { loadSessions(sessionPage_ + 1); });
     auto *status = new QWidget;
     status->setObjectName("statusPanel");
     auto *statusLayout = column(status, 12, 8);
@@ -289,6 +298,10 @@ void ChatWindow::buildChat() {
         if (!renderingHistory_) followingLatest_ = value >= messages_->verticalScrollBar()->maximum() - 40;
     });
     conversation_->addWidget(messages_);
+    olderMessages_ = button("加载更早的消息", "olderMessages");
+    olderMessages_->hide();
+    connect(olderMessages_, &QPushButton::clicked, this, [this] { loadHistory(false, true); });
+    workspaceLayout->addWidget(olderMessages_, 0, Qt::AlignHCenter);
     workspaceLayout->addWidget(conversation_, 1);
 
     auto *composerWrap = new QWidget;
@@ -469,7 +482,7 @@ void ChatWindow::buildSettings() {
                 renderModel(result.value("model").toString());
                 customStatus_->setText("已保存 API 连接");
                 setNotice("API 连接已保存并启用");
-            }, true, true, finishSettings, [this](const QString &error) { customStatus_->setText(error); });
+            }, Method::Post, true, finishSettings, [this](const QString &error) { customStatus_->setText(error); });
     });
     connect(clearCustom_, &QPushButton::clicked, this, [this, finishSettings] {
         settingsBusy_ = true;
@@ -484,7 +497,7 @@ void ChatWindow::buildSettings() {
             ++modelSequence_;
             renderModel({});
             setNotice("API 连接已删除，已切换到模拟模式");
-        }, true, false, finishSettings);
+        }, Method::Post, false, finishSettings);
     });
 }
 
@@ -523,7 +536,7 @@ void ChatWindow::fetchModels(bool explicitRequest) {
             if (!previous.isEmpty()) availableModels_->setEditText(previous);
             customStatus_->setText(models.isEmpty() ? "服务未返回模型，可以手动填写模型 ID。"
                 : QString("已获取 %1 个模型，请选择支持对话的模型。").arg(models.size()));
-        }, true, true,
+        }, Method::Post, true,
         [this, sequence] { if (sequence == modelsSequence_) fetchModels_->setEnabled(true); },
         [this, sequence](const QString &error) { if (sequence == modelsSequence_) customStatus_->setText(error); });
 }
@@ -550,12 +563,18 @@ void ChatWindow::setNotice(const QString &message) {
 }
 
 void ChatWindow::request(const QString &path, const QJsonObject &body, Callback callback,
-                         bool post, bool silent, std::function<void()> finished,
+                         Method method, bool silent, std::function<void()> finished,
                          std::function<void(const QString &)> failedCallback) {
     QNetworkRequest networkRequest(serverUrl_.resolved(QUrl(path)));
-    networkRequest.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    auto *reply = post ? network_.post(networkRequest, QJsonDocument(body).toJson(QJsonDocument::Compact))
-                       : network_.get(networkRequest);
+    QNetworkReply *reply;
+    if (method == Method::Post) {
+        networkRequest.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        reply = network_.post(networkRequest, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    } else if (method == Method::Delete) {
+        reply = network_.deleteResource(networkRequest);
+    } else {
+        reply = network_.get(networkRequest);
+    }
     const int generation = generation_;
     connect(reply, &QNetworkReply::finished, this, [this, reply, callback, generation, silent, finished, failedCallback] {
         const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -601,11 +620,11 @@ void ChatWindow::authenticate(bool registration) {
                 userLabel_->setToolTip(username);
                 pages_->setCurrentIndex(1);
                 setNotice({});
-                loadSessions();
+                loadSessions(sessionPage_);
                 loadModel();
                 question_->setFocus();
-            }, false);
-        }, true, false, [this] { login_->setEnabled(true); register_->setEnabled(true); });
+            }, Method::Get);
+        }, Method::Post, false, [this] { login_->setEnabled(true); register_->setEnabled(true); });
 }
 
 void ChatWindow::showLogin() {
@@ -623,12 +642,15 @@ void ChatWindow::showLogin() {
     refreshModel_->setEnabled(true);
     pages_->setCurrentIndex(0);
     password_->clear(); customKey_->clear(); customUrl_->clear(); availableModels_->clear();
+    sessionPage_ = 1;
+    previousPage_->hide();
+    nextPage_->hide();
     sessions_->clear(); question_->clear();
     pendingQuestion_.clear();
     pendingAnswer_.clear();
     pendingSession_.clear();
     streamPaintTimer_->stop();
-    renderHistory({});
+    selectCurrentSession();
     renderModel({});
     customStatus_->clear();
     setSending(false);
@@ -656,7 +678,7 @@ void ChatWindow::loadModel() {
     request("/model/settings", {}, [this, sequence](const QJsonObject &result) {
         if (sequence != modelSequence_) return;
         renderModel(result.value("model").toString());
-    }, false, true, [this] { modelLoading_ = false; });
+    }, Method::Get, true, [this] { modelLoading_ = false; });
 }
 
 void ChatWindow::loadCustom() {
@@ -680,7 +702,7 @@ void ChatWindow::loadCustom() {
         setSavedKey(result.value("hasKey").toBool());
         customKey_->clear();
         customStatus_->setText(hasSavedKey_ ? "已保存 API 连接" : "尚未配置 API，当前使用模拟模式");
-    }, false, true, [this, sequence] {
+    }, Method::Get, true, [this, sequence] {
         if (sequence != customSequence_) return;
         customUrl_->setEnabled(true); customName_->setEnabled(true);
         customKey_->setEnabled(true); saveCustom_->setEnabled(true); clearCustom_->setEnabled(true);
@@ -749,11 +771,15 @@ void ChatWindow::createSession(std::function<void(const QString &)> onCreated) {
         }
         ++sessionsSequence_;
         sessionsLoading_ = false;
+        if (sessionPage_ != 1) sessions_->clear();
+        sessionPage_ = 1;
+        previousPage_->hide();
+        nextPage_->hide();
         auto *item = findSessionItem(id);
         if (!item) item = addSessionItem(id, result.value("title").toString());
         sessions_->setCurrentItem(item);
         onCreated(id);
-    }, true, false, [this] {
+    }, Method::Post, false, [this] {
         newSession_->setEnabled(!sending_);
         send_->setEnabled(!sending_);
     }, [this](const QString &error) {
@@ -762,16 +788,18 @@ void ChatWindow::createSession(std::function<void(const QString &)> onCreated) {
     });
 }
 
-void ChatWindow::loadSessions() {
+void ChatWindow::loadSessions(int page) {
     const int sequence = ++sessionsSequence_;
     sessionsLoading_ = true;
-    request("/chat/sessions", {}, [this, sequence](const QJsonObject &result) {
+    const auto path = QString("/chat/sessions?sort=desc&page=%1&limit=50").arg(page);
+    request(path, {}, [this, sequence, page](const QJsonObject &result) {
         if (sequence != sessionsSequence_) return;
         const QString previous = sessionId();
-        auto entries = result.value("sessions").toArray();
-        if (!result.contains("sessions")) {
-            for (const auto id : result.value("sessionIds").toArray()) entries.append(QJsonObject{{"id", id}});
-        }
+        const auto entries = result.value("sessions").toArray();
+        if (entries.isEmpty() && page > 1) return loadSessions(page - 1);
+        sessionPage_ = page;
+        previousPage_->setVisible(page > 1);
+        nextPage_->setVisible(result.value("hasMore").toBool());
         bool sameOrder = sessions_->count() == entries.size();
         for (int index = 0; sameOrder && index < entries.size(); ++index)
             sameOrder = sessions_->item(index)->data(Qt::UserRole) == entries.at(index).toObject().value("id").toString();
@@ -798,30 +826,59 @@ void ChatWindow::loadSessions() {
             sessions_->setCurrentRow(selectedRow);
         }
         if (previous != sessionId()) selectCurrentSession();
-    }, false, true, [this, sequence] { if (sequence == sessionsSequence_) sessionsLoading_ = false; });
+    }, Method::Get, true, [this, sequence] { if (sequence == sessionsSequence_) sessionsLoading_ = false; });
 }
 
-void ChatWindow::loadHistory(bool silent) {
-    const int sequence = ++historySequence_;
+void ChatWindow::loadHistory(bool silent, bool older) {
     const QString id = sessionId();
-    if (id.isEmpty()) {
-        historyLoading_ = false;
-        conversation_->setCurrentIndex(0);
-        return;
-    }
+    if (id.isEmpty() || (sending_ && pendingSession_ == id)) return;
+    const int sequence = ++historySequence_;
+    const bool append = !older && !checkpoint_.isEmpty();
+    QString path = "/chat/sessions/" + id + "/history?limit=50";
+    if (older) path += "&beforeId=" + QString::number(firstId_);
+    else if (append) path += "&afterId=" + QString::number(lastId_) + "&checkpoint=" + checkpoint_;
     historyLoading_ = true;
-    request("/chat/history", QJsonObject{{"sessionId", id}}, [this, id, sequence](const QJsonObject &result) {
-        if (sequence != historySequence_ || id != sessionId()) return;
+    olderMessages_->setEnabled(false);
+    request(path, {}, [this, id, sequence, append, older](const QJsonObject &result) {
+        if (sequence != historySequence_ || id != sessionId() || (sending_ && pendingSession_ == id)) return;
         const auto messages = result.value("messages").toArray();
-        if (sending_ && pendingSession_ == id && messages.size() >= pendingHistoryLength_ + 2 &&
-            messages.at(messages.size() - 2).toObject().value("content").toString() == pendingQuestion_) return;
-        renderHistory(messages);
-    }, true, silent, [this, sequence] { if (sequence == historySequence_) historyLoading_ = false; });
+        const bool incremental = append && !result.value("reset").toBool();
+        if (older) {
+            if (messages.isEmpty()) { olderMessages_->hide(); return; }
+            auto combined = messages;
+            for (const auto& message : std::as_const(historyMessages_)) combined.append(message);
+            historyMessages_ = std::move(combined);
+            firstId_ = result.value("firstId").toInt();
+        } else {
+            lastId_ = result.value("lastId").toInt();
+            checkpoint_ = result.value("checkpoint").toString();
+            if (incremental) {
+                if (messages.isEmpty()) return;
+                if (!firstId_) firstId_ = result.value("firstId").toInt();
+                for (const auto& message : messages) historyMessages_.append(message);
+            } else {
+                historyMessages_ = messages;
+                firstId_ = result.value("firstId").toInt();
+            }
+        }
+        olderMessages_->setVisible(firstId_ > 1);
+        renderHistory(historyMessages_, older);
+        if (incremental && result.value("hasMore").toBool()) loadHistory();
+    }, Method::Get, silent, [this, sequence] {
+        if (sequence != historySequence_) return;
+        historyLoading_ = false;
+        olderMessages_->setEnabled(true);
+    });
 }
 
 void ChatWindow::selectCurrentSession() {
-    renderHistory({});
-    setNotice({});
+    ++historySequence_;
+    historyLoading_ = false;
+    firstId_ = lastId_ = 0;
+    checkpoint_.clear();
+    olderMessages_->hide();
+    historyMessages_ = {};
+    renderHistory(historyMessages_);
     loadHistory(false);
 }
 
@@ -832,7 +889,7 @@ void ChatWindow::deleteSession(const QString &id) {
                               QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes ||
         generation != generation_ || sending_) return;
     deletingSession_ = true;
-    request("/chat/delete", QJsonObject{{"sessionId", id}}, [this, id](const QJsonObject &) {
+    request("/chat/sessions/" + id, {}, [this, id](const QJsonObject &) {
         ++sessionsSequence_;
         sessionsLoading_ = false;
         const bool wasSelected = sessionId() == id;
@@ -846,7 +903,7 @@ void ChatWindow::deleteSession(const QString &id) {
             if (wasSelected) sessions_->setCurrentRow(-1);
         }
         if (wasSelected) selectCurrentSession();
-    }, true, false, [this] {
+    }, Method::Delete, false, [this] {
         deletingSession_ = false;
     });
 }
@@ -890,16 +947,16 @@ void ChatWindow::renderPendingReply() {
     conversation_->setCurrentIndex(messageLayout_->count() == 0 ? 0 : 1);
 }
 
-void ChatWindow::renderHistory(const QJsonArray &messages) {
-    historyMessages_ = messages;
+void ChatWindow::renderHistory(const QJsonArray &messages, bool older) {
     const auto serialized = QJsonDocument(messages).toJson(QJsonDocument::Compact);
     if (renderedHistory_ == serialized) { renderPendingReply(); return; }
     auto *scroll = messages_->verticalScrollBar();
-    const bool atBottom = renderedHistory_.isEmpty() || scroll->value() >= scroll->maximum() - 40;
+    const bool atBottom = !older && (renderedHistory_.isEmpty() || scroll->value() >= scroll->maximum() - 40);
     renderedHistory_ = serialized;
     followingLatest_ = atBottom;
     renderingHistory_ = true;
     const int previousScroll = scroll->value();
+    const int previousMaximum = scroll->maximum();
     pendingUser_ = pendingAssistant_ = nullptr;
     while (auto *item = messageLayout_->takeAt(0)) {
         delete item->widget();
@@ -910,9 +967,9 @@ void ChatWindow::renderHistory(const QJsonArray &messages) {
         appendMessage(message.value("role").toString() == "user", message.value("content").toString());
     }
     renderPendingReply();
-    QTimer::singleShot(0, this, [this, atBottom, previousScroll] {
+    QTimer::singleShot(0, this, [this, atBottom, previousScroll, previousMaximum, older] {
         auto *bar = messages_->verticalScrollBar();
-        bar->setValue(atBottom ? bar->maximum() : previousScroll);
+        bar->setValue(atBottom ? bar->maximum() : previousScroll + (older ? bar->maximum() - previousMaximum : 0));
         renderingHistory_ = false;
     });
 }
@@ -939,13 +996,11 @@ void ChatWindow::sendQuestion() {
     setNotice({});
     pendingSession_ = id;
     pendingQuestion_ = question;
-    pendingHistoryLength_ = historyMessages_.size();
     setSending(true);
     renderPendingReply();
     if (id.isEmpty()) {
         createSession([this, question](const QString &createdId) {
             pendingSession_ = createdId;
-            pendingHistoryLength_ = 0;
             renderPendingReply();
             sendToSession(createdId, question);
         });

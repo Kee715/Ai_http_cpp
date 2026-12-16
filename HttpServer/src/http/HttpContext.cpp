@@ -52,8 +52,7 @@ bool HttpContext::parseRequestLine(const std::string& line) {
     request_.method_ = method;
     request_.version_ = version;
     request_.path_ = target.substr(0, mark);
-    if (mark != std::string_view::npos) request_.query_ = target.substr(mark + 1);
-    return true;
+    return mark == std::string_view::npos || request_.storeQuery(target.substr(mark + 1));
 }
 
 bool HttpContext::parseHeader(const std::string& line) {

@@ -6,7 +6,6 @@
 #include "tools/ToolRegistry.h"
 
 #include <memory>
-#include <functional>
 #include <mutex>
 #include <unordered_map>
 
@@ -16,7 +15,6 @@ public:
 
     HttpResponse listSessions(const HttpRequest& request,const std::string& username);
 
-    HttpResponse handle(const HttpRequest& request,const std::string& username);
     HttpResponse stream(const HttpRequest& request, const std::string& username);
 
     HttpResponse history(const HttpRequest& request,const std::string& username);
@@ -33,9 +31,8 @@ public:
     HttpResponse discoverModels(const HttpRequest&, const std::string& username);
     
 private:
-    HttpResponse completeChat(const HttpRequest& request, const std::string& username,
-                              const std::function<void(const std::string&)>& onText,
-                              const std::function<void(const std::string&)>& onTitle = {});
+    void sendReply(const std::string& sessionId, const std::string& text,
+                   const std::string& username, const HttpResponse::StreamWriter& write);
     // 取得单会话互斥量，弱引用避免已完成会话的锁永久占用内存。
     std::shared_ptr<std::mutex> sessionMutex(const std::string& id);
     std::mutex stateMutex_;

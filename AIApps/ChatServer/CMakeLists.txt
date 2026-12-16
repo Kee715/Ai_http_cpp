@@ -49,6 +49,7 @@ add_executable(ai_http_server
     src/auth/AuthHandler.cpp
     src/auth/UserRepository.cpp
     src/chat/ChatHandler.cpp
+    src/chat/ChatQuery.cpp
     src/chat/ChatService.cpp
     src/chat/ChatSessionManager.cpp
     src/model/AIClient.cpp

@@ -17,8 +17,6 @@ struct ModelInfo {
     std::string name;
 };
 
-boost::json::object requestModelJson(const UserModelConfig& config,
-    ModelOperation operation, const boost::json::object* payload = nullptr, const std::string& cursor = {});
 boost::json::object streamModelMessage(const UserModelConfig& config,
     const boost::json::object& payload, const ModelTextSink& onText);
 std::vector<ModelInfo> listAvailableModels(const UserModelConfig& config);

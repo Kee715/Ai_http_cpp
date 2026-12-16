@@ -49,30 +49,24 @@ ChatServer::ChatServer(
     httpServer_.addRoute("GET", "/markdown-it.js", [markdown](const HttpRequest& request) {
         return markdown.handle(request);
     });
-     // 查询当前登录用户的模型模式。
-    httpServer_.addRoute(
-        "GET",
-        "/model/settings",
-        [this](const HttpRequest& request) {
-            return guarded(
-                request,
-                &ChatHandler::getModelSettings
-            );
-        }
-    );
+    auto addChatRoute = [this](const char* method, const char* path, ChatAction action) {
+        httpServer_.addRoute(method, path, [this, action](const HttpRequest& request) {
+            return guarded(request, action);
+        });
+    };
+    addChatRoute("GET", "/model/settings", &ChatHandler::getModelSettings);
+    addChatRoute("GET", "/model/custom", &ChatHandler::getCustomModel);
+    addChatRoute("POST", "/model/custom", &ChatHandler::setCustomModel);
+    addChatRoute("POST", "/model/custom/clear", &ChatHandler::clearCustomModel);
+    addChatRoute("POST", "/model/models", &ChatHandler::discoverModels);
 
-    httpServer_.addRoute("GET", "/model/custom", [this](const HttpRequest& request) {
-        return guarded(request, &ChatHandler::getCustomModel);
-    });
-    httpServer_.addRoute("POST", "/model/custom", [this](const HttpRequest& request) {
-        return guarded(request, &ChatHandler::setCustomModel);
-    });
-    httpServer_.addRoute("POST", "/model/custom/clear", [this](const HttpRequest& request) {
-        return guarded(request, &ChatHandler::clearCustomModel);
-    });
-    httpServer_.addRoute("POST", "/model/models", [this](const HttpRequest& request) {
-        return guarded(request, &ChatHandler::discoverModels);
-    });
+    addChatRoute("POST", "/chat/sessions", &ChatHandler::createSession);
+    addChatRoute("GET", "/chat/sessions", &ChatHandler::listSessions);
+    addChatRoute("DELETE", "/chat/sessions/:sessionId", &ChatHandler::remove);
+    addChatRoute("GET", "/chat/sessions/:sessionId/history", &ChatHandler::history);
+    addChatRoute("DELETE", "/chat/sessions/:sessionId/history", &ChatHandler::clear);
+    addChatRoute("POST", "/chat/stream", &ChatHandler::stream);
+
     // 注册用户。
     httpServer_.addRoute(
         "POST",
@@ -113,65 +107,6 @@ ChatServer::ChatServer(
         }
     );
 
-     // 创建会话。
-    httpServer_.addRoute(
-        "POST",
-        "/chat/sessions",
-        [this](const HttpRequest& request) {
-            return guarded(request,&ChatHandler::createSession);
-        }
-    );
-
-    // 查询会话列表。
-    httpServer_.addRoute(
-        "GET",
-        "/chat/sessions",
-        [this](const HttpRequest& request) {
-            //return chatHandler_.listSessions(request);
-            return guarded(request,&ChatHandler::listSessions);
-        }
-    );
-
-    //注册聊天接口，含有请求正文，默认post请求
-    httpServer_.addRoute(
-        "POST",
-        "/chat/send",
-        [this](const HttpRequest& request) {
-            // return chatHandler_.handle(request);
-            return guarded(request,&ChatHandler::handle);
-        }
-    );
-    httpServer_.addRoute("POST", "/chat/stream", [this](const HttpRequest& request) {
-        return guarded(request, &ChatHandler::stream);
-    });
-    httpServer_.addRoute("POST", "/chat/delete", [this](const HttpRequest& request) {
-        return guarded(request, &ChatHandler::remove);
-    });
-     // 查询指定会话聊天历史。
-    httpServer_.addRoute(
-        "POST",
-        "/chat/history",
-        [this](const HttpRequest& request) {
-            // return chatHandler_.history(request);
-            return guarded(request,&ChatHandler::history);
-        }
-    );
-
-    // 动态路由示例：按路径参数查询当前用户的会话历史。
-    httpServer_.addRoute("GET", "/chat/sessions/:sessionId/history",
-        [this](const HttpRequest& request) {
-            return guarded(request, &ChatHandler::history);
-        });
-
-    // 清空指定聊天历史。
-    httpServer_.addRoute(
-        "POST",
-        "/chat/clear",
-        [this](const HttpRequest& request) {
-            // return chatHandler_.clear(request);
-            return guarded(request,&ChatHandler::clear);
-        }
-    );
     // 注册健康检查接口。没有请求正文，默认是get请求
     httpServer_.addRoute(
         "GET",

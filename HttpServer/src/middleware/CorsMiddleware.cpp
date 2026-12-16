@@ -22,14 +22,14 @@ bool CorsMiddleware::before(const HttpRequest& request, HttpResponse& response) 
     const auto& names = request.requestedHeaderNames();
     const bool headersAllowed = names && std::all_of(names->begin(), names->end(),
         [](const std::string& name) { return name == "content-type"; });
-    const bool methodAllowed = method == "GET" || method == "POST";
+    const bool methodAllowed = method == "GET" || method == "POST" || method == "DELETE";
     if (origin != allowOrigin_ || !methodAllowed || !headersAllowed) {
         response = HttpResponse(403, "Forbidden", R"({"error":"CORS preflight denied"})");
         return false;
     }
 
     response = HttpResponse(204, "No Content", "");
-    response.addHeader("Access-Control-Allow-Methods", "GET, POST");
+    response.addHeader("Access-Control-Allow-Methods", "GET, POST, DELETE");
     response.addHeader("Access-Control-Allow-Headers", "Content-Type");
     // 预检已处理，跳过业务路由。
     return false;

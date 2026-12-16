@@ -14,7 +14,8 @@
 #include <cppconn/resultset.h>
 
 #include <cstdlib>
-#include <limits>
+#include <charconv>
+#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -39,31 +40,6 @@ std::string envOr(
 ) {
     const char* value = std::getenv(name);
     return value && *value ? value : fallback;
-}
-
-bool validId(const std::string& id){
-    if(id.empty() || id[0]=='0'|| id.size()>20){
-        return false;
-    }
-
-    std::uint64_t number = 0;
-
-    for(char c : id){
-        if (c < '0' || c > '9') {
-            return false;
-        }
-
-         const unsigned digit =
-            static_cast<unsigned>(c - '0');
-
-        const auto max = std::numeric_limits<std::uint64_t>::max();
-
-        if (number > (max - digit) / 10) {
-            return false;
-        }
-        number = number * 10 + digit;
-    }
-    return true;
 }
 
 // 每个发件箱事件使用随机 ID，便于消费者重投时去重。
@@ -163,6 +139,14 @@ void backfillTitles(sql::Connection& conn, bool asyncMode) {
     }
 }
 }//namespace
+
+bool ChatSessionManager::validId(const std::string& id) {
+    if (id.empty() || id.front() == '0') return false;
+    std::uint64_t number;
+    const auto end = id.data() + id.size();
+    const auto parsed = std::from_chars(id.data(), end, number);
+    return parsed.ec == std::errc{} && parsed.ptr == end;
+}
 
 ChatSessionManager::ChatSessionManager() {
     const auto mode = envOr("AI_CHAT_STORE","memory");
@@ -314,35 +298,48 @@ ChatSession* ChatSessionManager::find(const std::string& id,const std::string& o
     }
 }
 
-std::vector<ChatSessionSummary> ChatSessionManager::list(const std::string& owner) const {
+// 多取一项，供调用者判断是否还有下一页。
+std::vector<ChatSessionSummary> ChatSessionManager::list(
+    const std::string& owner, const SessionQuery& query) const {
+    const auto offset = query.page.offset;
+    const auto count = query.page.limit + 1;
     std::vector<ChatSessionSummary> summaries;
-
     if (!mysqlMode_) {
-        for (const auto& entry : sessions_) {
-            if (entry.second.owner == owner) {
-                summaries.push_back({entry.first, displayTitle(entry.second.title)});
-            }
+        for (const auto& [id, session] : sessions_) {
+            if (session.owner != owner) continue;
+            auto title = displayTitle(session.title);
+            if (title.find(query.keyword) != std::string::npos)
+                summaries.push_back({id, std::move(title)});
         }
-
-        return summaries;
+        if (offset >= summaries.size()) return {};
+        // 会话 ID 是无前导零的十进制字符串，不能把 "10" 排在 "2" 前面。
+        std::sort(summaries.begin(), summaries.end(), [](const auto& a, const auto& b) {
+            if (a.id.size() != b.id.size()) return a.id.size() < b.id.size();
+            return a.id < b.id;
+        });
+        if (query.descending) std::reverse(summaries.begin(), summaries.end());
+        const auto first = summaries.begin() + offset;
+        return {first, first + std::min(count, summaries.size() - offset)};
     }
 
     try {
         auto conn = DbConnectionPool::instance().acquire();
-
-        std::unique_ptr<sql::PreparedStatement> stmt(conn->prepareStatement(
-            "SELECT id, title FROM chat_sessions WHERE owner = ? ORDER BY id"));
-
-        stmt->setString(1, owner);
-
+        std::string sql = "SELECT id, title FROM chat_sessions WHERE owner = ?";
+        if (!query.keyword.empty())
+            sql += " AND LOCATE(BINARY ?, BINARY COALESCE(NULLIF(title, ''), '新对话')) > 0";
+        sql += query.descending ? " ORDER BY id DESC" : " ORDER BY id ASC";
+        sql += " LIMIT ? OFFSET ?";
+        std::unique_ptr<sql::PreparedStatement> stmt(conn->prepareStatement(sql));
+        unsigned index = 1;
+        stmt->setString(index++, owner);
+        if (!query.keyword.empty()) stmt->setString(index++, query.keyword);
+        stmt->setUInt64(index++, count);
+        stmt->setUInt64(index, offset);
         std::unique_ptr<sql::ResultSet> rows(stmt->executeQuery());
-
         while (rows->next()) {
-            const auto id = std::string(rows->getString("id"));
             const auto title = rows->isNull("title") ? std::string{} : std::string(rows->getString("title"));
-            summaries.push_back({id, displayTitle(title)});
+            summaries.push_back({std::string(rows->getString("id")), displayTitle(title)});
         }
-
         return summaries;
     } catch (const std::exception&) {
         throw ChatStorageError("chat storage unavailable");
