@@ -2,7 +2,8 @@
 
 #include "common/ChatMessage.h"
 
-#include <boost/json/array.hpp>
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -10,14 +11,14 @@ namespace sql {
 class Connection;
 }
 
-namespace chat_history {
+namespace ChatHistoryStorage {
 
-std::string encodeSnapshot(const std::vector<ChatMessage>& messages);
-boost::json::array parseSnapshot(const std::string& body);
-std::vector<ChatMessage> decodeMessages(const boost::json::array& snapshot);
+// 调用方负责校验会话归属和管理事务。
+std::vector<ChatMessage> readAfter(sql::Connection& conn, const std::string& sessionId,
+                                   std::uint64_t lastMessageId);
+std::vector<ChatMessage> readPage(sql::Connection& conn, const std::string& sessionId,
+                                  std::size_t skipNewest, std::size_t count);
 
-// 调用方持有事务，并负责会话归属校验和提交。
-void replaceMessages(sql::Connection& conn, const std::string& sessionId,
-                     const std::vector<ChatMessage>& messages);
+void appendTurn(sql::Connection& conn, const std::string& sessionId,const std::string& question, const std::string& answer);
 
-}
+}  // namespace ChatHistoryStorage

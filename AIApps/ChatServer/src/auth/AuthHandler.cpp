@@ -7,288 +7,181 @@
 #include <openssl/rand.h>
 
 #include <algorithm>
+#include <array>
 
-namespace{
-//浏览器收到后，会保存这个 Cookie。
+namespace {
+
 constexpr int iterations = 120000;
-//读取用户名和密码，并检查格式
-bool credentials(
-    const HttpRequest& request,
-    std::string& username,
-    std::string& password
-){
+constexpr auto sessionLifetime = std::chrono::minutes(30);
+
+void setSessionCookie(HttpResponse& response, const std::string& token) {
+    constexpr auto seconds = std::chrono::duration_cast<std::chrono::seconds>(sessionLifetime);
+    response.setCookie("auth_session=" + token + "; Path=/; HttpOnly; SameSite=Strict; Max-Age="
+                       + std::to_string(seconds.count()));
+}
+
+// 读取请求中的用户名和密码放进 username 和 password 中
+bool credentials(const HttpRequest& request, std::string& username, std::string& password) {
     boost::system::error_code ec;
-
-    const auto data = boost::json::parse(request.body(),ec);
-
-    if(ec||!data.is_object()){
-        return false;
-    }
+    const auto data = boost::json::parse(request.body(), ec);
+    if (ec || !data.is_object()) return false;
 
     const auto* u = data.as_object().if_contains("username");
-
     const auto* p = data.as_object().if_contains("password");
+    if (!u || !p || !u->is_string() || !p->is_string()) return false;
 
-    if(!u ||!p ||!u->is_string()||!p->is_string()){
-            return false;
-    }
+    username.assign(u->as_string().c_str(), u->as_string().size());
+    password.assign(p->as_string().c_str(), p->as_string().size());
 
-    username.assign(u->as_string().c_str(),u->as_string().size());
-    password.assign(p->as_string().c_str(),p->as_string().size());
-
-    if(username.size()<3 || username.size()>32||password.size()<8||password.size()>128){
+    if (username.size() < 3 || username.size() > 32 || password.size() < 8 || password.size() > 128) {
         return false;
     }
 
-    return std::all_of(
-        username.begin(),
-        username.end(),
-        [](unsigned char c){
-            return 
-                (c >= 'a' && c <= 'z') ||
-                (c >= 'A' && c <= 'Z') ||
-                (c >= '0' && c <= '9') ||
-                c == '_';
-        }
-    );
+    return std::all_of(username.begin(), username.end(), [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9') || c == '_';
+    });
 }
-/**
- * 使用 PBKDF2-HMAC-SHA256 计算密码摘要。
- *
- * @param password 用户输入的密码。
- * @param salt 注册时生成的随机盐。
- * @param out 成功时写入 32 字节摘要。
- */
-//根据用户输入的密码和随机盐，计算出一段固定长度的数据，用于以后验证密码。
-bool derive(
-    const std::string& password,
-    const std::array<unsigned char,16>& salt,//随即盐
-    std::array<unsigned char,32>& out
-){
-    return  PKCS5_PBKDF2_HMAC(
-        password.data(),
-        static_cast<int>(password.size()),
-        salt.data(),
-        static_cast<int>(salt.size()),
+
+// 使用 PBKDF2-HMAC-SHA256 计算密码摘要
+void derive(const std::string& password, const std::array<unsigned char, 16>& salt,
+            std::array<unsigned char, 32>& out) {
+    PKCS5_PBKDF2_HMAC(
+        password.data(), static_cast<int>(password.size()),
+        salt.data(), static_cast<int>(salt.size()),
         iterations,
         EVP_sha256(),
         static_cast<int>(out.size()),
-        out.data()
-    ) == 1;
+        out.data());
 }
-/**
- * 生成随机登录令牌。
- *
- * 32 字节随机数编码为 64 个十六进制字符。
- * 随机数生成失败时返回空字符串。
- */
-std::string randomToken(){
+
+// 生成 64 位随机十六进制登录令牌
+std::string randomToken() {
     unsigned char bytes[32];
+    RAND_bytes(bytes, sizeof bytes);
 
-    if(RAND_bytes(bytes,sizeof bytes)!=1){//生成32位随机数，写入bytes
-        return {};
-    }
-
-    constexpr char hex[] = "0123456789abcdef";//十六进制字符表
-
+    constexpr char hex[] = "0123456789abcdef";
     std::string result;
     result.reserve(64);
-
-    for(unsigned char b : bytes){
-        result += hex[b>>4];//右移四位，取出前四位
-        result += hex[b&15];//保留后四位 15就是00001111
+    for (unsigned char b : bytes) {
+        result += hex[b >> 4];
+        result += hex[b & 15];
     }
     return result;
 }
 
-HttpResponse invalid(){
-    return HttpResponse(
-        400,
-        "Bad Request",
-        R"({"error":"invalid username or password format"})"
-    );
+HttpResponse invalid() {
+    return HttpResponse(400, "Bad Request", R"({"error":"invalid username or password format"})");
 }
 
-HttpResponse unauth(){
-    return HttpResponse(
-        401,
-        "Unauthorized",
-        R"({"error":"unauthorized"})"
-    );
+HttpResponse unauth() {
+    return HttpResponse(401, "Unauthorized", R"({"error":"unauthorized"})");
 }
 
-HttpResponse internalError() {
-    return HttpResponse(
-        500,
-        "Internal Server Error",
-        R"({"error":"authentication service error"})"
-    );
-}
+}  // namespace
 
-}//namespace
-
-HttpResponse AuthHandler::registerUser(const HttpRequest& request){
+HttpResponse AuthHandler::registerUser(const HttpRequest& request) {
     std::string username;
     std::string password;
-
-    if(!credentials(request,username,password)){//检查格式
-        return invalid();
-    }
+    if (!credentials(request, username, password)) return invalid();
 
     UserRecord user{};
-
-    // 为用户生成随机盐，并计算密码摘要。
-    if (RAND_bytes(user.salt.data(),static_cast<int>(user.salt.size())) != 1 ||
-        !derive(password,user.salt,user.hash)) {
-        return internalError();
-    }
+    RAND_bytes(user.salt.data(), static_cast<int>(user.salt.size()));
+    derive(password, user.salt, user.hash);
 
     try {
         if (!users_.create(username, user)) {
-            return HttpResponse(
-                409,
-                "Conflict",
-                R"({"error":"username already exists"})"
-            );
+            return HttpResponse(409, "Conflict", R"({"error":"username already exists"})");
         }
     } catch (const std::exception&) {
-        return HttpResponse(
-            503,
-            "Service Unavailable",
-            R"({"error":"user storage unavailable"})"
-        );
+        return HttpResponse(503, "Service Unavailable", R"({"error":"user storage unavailable"})");
     }
 
-    return HttpResponse(
-        201,
-        "Created",
-        R"({"success":true})"
-    );
+    return HttpResponse(201, "Created", R"({"success":true})");
 }
 
-HttpResponse AuthHandler::login(const HttpRequest& request){
+HttpResponse AuthHandler::login(const HttpRequest& request) {
     std::string username;
     std::string password;
-
-    if(!credentials(request,username,password)){//检查格式
-        return invalid();
-    }
+    if (!credentials(request, username, password)) return invalid();
 
     UserRecord user{};
-
     try {
-        if (!users_.find(username, user)) {
-            return unauth();
-        }
+        if (!users_.find(username, user)) return unauth();
     } catch (const std::exception&) {
-        return HttpResponse(
-            503,
-            "Service Unavailable",
-            R"({"error":"user storage unavailable"})"
-        );
+        return HttpResponse(503, "Service Unavailable", R"({"error":"user storage unavailable"})");
     }
 
     std::array<unsigned char, 32> hash{};
-
-    // 使用数据库或内存中保存的盐重新计算摘要。
-    if (!derive(
-            password,
-            user.salt,
-            hash
-        )) {
-        return internalError();
-    }
-
-    // 比较本次计算的摘要与保存的摘要。
-    if (CRYPTO_memcmp(
-            hash.data(),
-            user.hash.data(),
-            hash.size()
-        ) != 0) {
+    derive(password, user.salt, hash);
+    if (CRYPTO_memcmp(hash.data(), user.hash.data(), hash.size()) != 0) {
         return unauth();
     }
 
-    const auto token = randomToken();//随机登录令牌
-
-    if(token.empty()){
-        return internalError();
+    const auto token = randomToken();
+    {
+        std::lock_guard lock(sessionsMutex_);
+        sessions_[token] = LoginSession{username, now_() + sessionLifetime};
     }
 
-    const auto inserted = sessions_.emplace(token,LoginSession{
-        username,
-        std::chrono::steady_clock::now() + 
-            std::chrono::minutes(30)
-    });
-
-    if(!inserted.second){
-        return internalError();
-    }
-
-    HttpResponse response(
-        200,
-        "OK",
-        R"({"success":true})"
-    );
-
-    response.setCookie("auth_session="+
-        token + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=1800");
-
+    HttpResponse response(200, "OK", R"({"success":true})");
+    setSessionCookie(response, token);
     return response;
 }
-bool AuthHandler::authenticatedUser(
-    const HttpRequest& request,
-    std::string& username
-){
-    const auto& token = request.getCookie("auth_session");
-
+//查询当前令牌是否已过期？
+AuthHandler::LoginSession* AuthHandler::activeSession(const std::string& token, Clock::time_point now) {
     const auto it = sessions_.find(token);
-
-    if(it==sessions_.end()){
-        return false;
-    }
-
-    if(std::chrono::steady_clock::now()>= it->second.expireAt){
+    if (it == sessions_.end()) return nullptr;
+    if (now >= it->second.expireAt) {
         sessions_.erase(it);
-        return false;
+        return nullptr;
     }
-
-    username = it->second.username;
-
+    return &it->second;
+}
+//查询当前请求的令牌是否过期？
+bool AuthHandler::authenticatedUser(const HttpRequest& request, std::string& username) {
+    std::lock_guard lock(sessionsMutex_);
+    const auto* session = activeSession(request.cookie("auth_session"), now_());
+    if (!session) return false;
+    username = session->username;
     return true;
 }
 
-//查村cookie对应的登录用户
-HttpResponse AuthHandler::me(const HttpRequest& request){
-    std::string username;
-
-    if(!authenticatedUser(request,username)){
-        return unauth();
-    }
-
-    boost::json::object result;
-
-    result["username"] = username;
-
-    return HttpResponse(
-        200,
-        "OK",
-        boost::json::serialize(result)
-    );
+void AuthHandler::renewSession(const HttpRequest& request, HttpResponse& response) {
+    const auto& token = request.cookie("auth_session");
+    std::lock_guard lock(sessionsMutex_);
+    const auto now = now_();
+    // 业务处理期间用户可能已退出，不能重新创建已失效的登录会话。
+    auto* session = activeSession(token, now);
+    if (!session) return;
+    session->expireAt = now + sessionLifetime;
+    setSessionCookie(response, token);
 }
 
-HttpResponse AuthHandler::logout(const HttpRequest& request){
-     sessions_.erase(request.getCookie("auth_session"));
+std::size_t AuthHandler::removeExpiredSessions() {
+    std::lock_guard lock(sessionsMutex_);
+    const auto now = now_();
+    return std::erase_if(sessions_, [now](const auto& entry) {
+        return entry.second.expireAt <= now;
+    });
+}
 
-    HttpResponse response(
-        200,
-        "OK",
-        R"({"success":true})"
-    );
+HttpResponse AuthHandler::me(const HttpRequest& request) {
+    std::string username;
+    if (!authenticatedUser(request, username)) return unauth();
 
-    // 让客户端删除 Cookie。
-    response.setCookie(
-        "auth_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
-    );
+    boost::json::object result;
+    result["username"] = username;
+    return HttpResponse(200, "OK", boost::json::serialize(result));
+}
 
+HttpResponse AuthHandler::logout(const HttpRequest& request) {
+    {
+        std::lock_guard lock(sessionsMutex_);
+        sessions_.erase(request.cookie("auth_session"));
+    }
+
+    HttpResponse response(200, "OK", R"({"success":true})");
+    response.setCookie("auth_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
     return response;
 }

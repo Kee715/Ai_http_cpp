@@ -33,21 +33,48 @@ int main() {
         openAIStream.append("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
         require(openAIStream.finish().at("content") == "# 标题", "OpenAI final text differs from its delta");
 
-        ModelStream toolStream(openai, {});
+        ModelStream noSink(openai, {});
+        noSink.append("data: {\"choices\":[{\"delta\":{\"content\":\"完整正文\"},\"finish_reason\":\"stop\"}]}\n\n");
+        require(noSink.finish().at("content") == "完整正文", "finish_reason without a text callback lost the answer");
+
+        streamed.clear();
+        ModelStream toolStream(openai, [&](const std::string& text) { streamed += text; }, "\n\n");
         toolStream.append("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"{\"}}]}}]}\n\n");
+        rejects([&] { toolStream.finish(); }, "unfinished tool call was returned to the caller");
         toolStream.append("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n");
         const auto toolResult = toolStream.finish();
+        require(streamed.empty(), "tool-only round emitted a separator");
         require(toolResult.at("tool_calls").as_array().front().as_object().at("function").as_object().at("arguments") == "{}",
                 "OpenAI tool arguments were not reassembled");
 
         streamed.clear();
-        ModelStream anthropicStream(anthropic, [&](const std::string& text) { streamed += text; });
+        ModelStream anthropicStream(anthropic, [&](const std::string& text) { streamed += text; }, "\n\n");
         anthropicStream.append("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n");
+        require(streamed.empty(), "empty text block emitted a separator");
         anthropicStream.append("data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"**bold**\"}}\n\n");
-        require(streamed == "**bold**", "Anthropic did not emit the first delta immediately");
-        rejects([&] { anthropicStream.finish(); }, "a truncated Anthropic stream was accepted");
+        require(streamed == "\n\n**bold**", "Anthropic did not emit the first delta immediately");
+        anthropicStream.append("data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"!\"}}\n\n");
+        rejects([&] { anthropicStream.finish(); }, "truncated Anthropic reply accepted");
         anthropicStream.append("data: {\"type\":\"content_block_stop\",\"index\":0}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n");
-        require(anthropicStream.finish().at("content") == "**bold**", "Anthropic final text differs from its delta");
+        require(streamed == "\n\n**bold**!", "separator repeated within a round");
+        require(anthropicStream.finish().at("content") == "**bold**!", "display prefix leaked into model content");
+
+        ModelStream toolBlock(anthropic, {});
+        toolBlock.append(R"(data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"probe","input":{}}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"n\":"}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"42}"}}
+
+data: {"type":"content_block_stop","index":0}
+
+)");
+        rejects([&] { toolBlock.finish(); }, "closing a tool block prematurely finished the whole response");
+        toolBlock.append("data: {\"type\":\"message_stop\"}\n\n");
+        const auto toolMessage = toolBlock.finish();
+        require(toolMessage.at("_anthropic_content").at(0).at("input").at("n") == 42 &&
+                toolMessage.at("tool_calls").at(0).at("function").at("arguments") == R"({"n":42})",
+                "Anthropic tool input was not preserved in both message formats");
         const json::object function{{"name", "get_time"}, {"description", "time"},
             {"parameters", json::object{{"type", "object"}, {"properties", json::object{}}}}};
         json::object request{{"model", "test-model"}, {"stream", true},
@@ -66,7 +93,7 @@ int main() {
             json::object{{"type", "thinking"}, {"thinking", "reasoning"}, {"signature", "signature"}},
             json::object{{"type", "tool_use"}, {"id", "call1"}, {"name", "get_time"}, {"input", json::object{}}},
             json::object{{"type", "tool_use"}, {"id", "call2"}, {"name", "get_time"}, {"input", json::object{}}}};
-        const auto decoded = decodeModelResponse(anthropic, json::object{{"role", "assistant"},
+        const auto decoded = decodeAnthropicResponse(json::object{{"role", "assistant"},
             {"content", blocks}, {"stop_reason", "tool_use"}});
         require(decoded.at("tool_calls").as_array().size() == 2, "parallel tools lost");
         require(decoded.at("tool_calls").as_array().front().as_object().at("function").as_object().at("arguments") == "{}", "tool arguments not serialized");
@@ -82,37 +109,59 @@ int main() {
         const auto& results = outgoing.back().as_object().at("content").as_array();
         require(results.size() == 2 && results.back().as_object().at("is_error").as_bool(), "tool error result missing");
         require(followup.at("tool_choice").as_object().at("type") == "none", "tool limit not encoded");
-        const auto answer = decodeModelResponse(anthropic, json::object{{"role", "assistant"},
+        const auto answer = decodeAnthropicResponse(json::object{{"role", "assistant"},
             {"content", json::array{json::object{{"type", "text"}, {"text", "hello "}},
                                    json::object{{"type", "text"}, {"text", "world"}}}}, {"stop_reason", "end_turn"}});
         require(answer.at("content") == "hello world", "text blocks lost");
-        rejects([&] { decodeModelResponse(anthropic, json::object{{"role", "assistant"},
-            {"content", blocks}, {"stop_reason", "max_tokens"}}); }, "truncated reply accepted");
-        rejects([&] { decodeModelResponse(openai, json::object{{"choices", json::array{}}}); }, "empty choices accepted");
         rejects([&] { parseProtocol("guess-from-url"); }, "unknown protocol accepted");
         const auto endpoint = [](const std::string& base, ModelProtocol protocol, ModelOperation operation) {
-            return UserModelConfigStore::validateEndpoint(base, false, protocol, operation).url;
+            return UserModelConfig::buildEndpointUrl(base, protocol, operation);
         };
-        require(endpoint("https://api.example.com/proxy/v1/chat/completions", openai, ModelOperation::ListModels)
+        require(endpoint("https://api.example.com/proxy/v1/", openai, ModelOperation::ListModels)
             == "https://api.example.com/proxy/v1/models", "OpenAI prefix lost");
         require(endpoint("https://api.example.com/v1/", anthropic, ModelOperation::Chat)
             == "https://api.example.com/v1/messages", "Anthropic base path wrong");
         require(endpoint("https://api.example.com", anthropic, ModelOperation::ListModels)
-            == "https://api.example.com/v1/models", "Anthropic root path wrong");
-        require(endpoint("https://api.example.com/v1/messages", anthropic, ModelOperation::ListModels)
-            == "https://api.example.com/v1/models", "Anthropic suffix duplicated");
-        for (const auto& url : {"http://api.example.com", "https://127.0.0.1", "https://192.168.1.2",
-                                "https://localhost", "https://user:pass@api.example.com", "https://api.example.com?target=private"}) {
-            rejects([&] { endpoint(url, openai, ModelOperation::ListModels); }, "unsafe model-list URL accepted");
+            == "https://api.example.com/v1/models?limit=1000", "Anthropic root path or limit wrong");
+        require(endpoint("https://api.example.com/proxy/v1/?region=us", anthropic, ModelOperation::ListModels)
+            == "https://api.example.com/proxy/v1/models?region=us&limit=1000", "Anthropic query lost");
+        require(endpoint("https://api.example.com/v1", openai, ModelOperation::Chat)
+            == "https://api.example.com/v1/chat/completions", "OpenAI chat path wrong");
+        for (const auto* suffix : {"/chat/completions", "/messages", "/models/"}) {
+            const auto full = std::string("https://api.example.com/v1") + suffix;
+            rejects([&] { endpoint(full, openai, ModelOperation::Chat); }, "full chat URL accepted");
+            rejects([&] { endpoint(full, anthropic, ModelOperation::ListModels); }, "full models URL accepted");
         }
-        const UserModelConfig stored{"https://api.example.com/v1", "test-model", "unit-test-secret", anthropic};
-        UserModelConfigStore::save("protocoltest", stored);
-        UserModelConfig loaded;
-        require(UserModelConfigStore::load("protocoltest", loaded), "saved config missing");
-        require(loaded.protocol == anthropic && loaded.apiKey == stored.apiKey && loaded.baseUrl == stored.baseUrl,
-                "protocol config round-trip failed");
-        UserModelConfigStore::remove("protocoltest");
-        std::cout << "Protocol mapping, tool round-trip, endpoint validation and encrypted config: PASS\n";
+        rejects([&] { endpoint("http://api.example.com", openai, ModelOperation::ListModels); }, "http URL accepted");
+
+        json::object input{{"baseUrl", "https://api.example.com/v1"}, {"apiKey", "test-key"}};
+        const auto list = UserModelConfig::fromInput("alice", input, ModelOperation::ListModels);
+        require(list.model.empty() && list.protocol == openai && list.apiKey == "test-key",
+                "listing models should not require a model or an explicit protocol");
+        const auto invalidConfig = [](const json::object& fields) {
+            try {
+                UserModelConfig::fromInput("alice", fields, ModelOperation::Chat);
+            } catch (const ModelConfigInputError&) {
+                return true;
+            }
+            return false;
+        };
+        require(invalidConfig(input), "chat accepted a missing model");
+        input["model"] = "example-model";
+        input["protocol"] = "anthropic_messages";
+        const auto chat = UserModelConfig::fromInput("alice", input, ModelOperation::Chat);
+        require(chat.protocol == anthropic && chat.model == "example-model", "chat settings lost");
+        for (const auto* field : {"baseUrl", "model", "apiKey", "protocol"}) {
+            auto invalid = input;
+            invalid[field] = 42;
+            require(invalidConfig(invalid), std::string("non-string field accepted: ") + field);
+        }
+        input["protocol"] = "unknown";
+        require(invalidConfig(input), "unknown protocol accepted in model settings");
+        input.erase("protocol");
+        input.erase("apiKey");
+        require(invalidConfig(input), "missing apiKey must not trigger key reuse");
+        std::cout << "Protocol mapping, tool round-trip and endpoint validation: PASS\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

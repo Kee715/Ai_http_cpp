@@ -1,16 +1,15 @@
 #include "http/HttpServer.h"
 #include "http/HttpContext.h"
+#include "http/HttpResponseWriter.h"
 
 #include <boost/any.hpp>
 #include <muduo/net/InetAddress.h>
 #include <muduo/net/TcpConnection.h>
 #include <functional>
 #include <utility>
-#include <exception>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
-#include <charconv>
 #include <muduo/net/EventLoop.h>
 namespace {
 // 线程与队列均有上限，避免配置错误造成资源耗尽。
@@ -18,245 +17,148 @@ std::size_t configuredSize(const char* name, std::size_t fallback, std::size_t m
     const char* value = std::getenv(name);
     if (!value || !*value) return fallback;
     const std::string text(value);
-    if (text.find_first_not_of("0123456789") != std::string::npos)
+    if (text.find_first_not_of("0123456789") != std::string::npos)//字符串中如果有不包含数组的字符，即为非法。
         throw std::invalid_argument(std::string("invalid ") + name);
+
     std::size_t number = 0;
     for (char digit : text) {
-        const auto d = static_cast<std::size_t>(digit - '0');
+        const auto d = static_cast<std::size_t>(digit - '0');//字串转数字
+        //number * 10 + d > maximum的变形，为什么不直接乘，怕数字过大，乘法器算不过来
         if (number > (maximum - d) / 10) throw std::invalid_argument(std::string("invalid ") + name);
         number = number * 10 + d;
     }
     if (number == 0 || number > maximum) throw std::invalid_argument(std::string("invalid ") + name);
     return number;
 }
+
+// 只由这条连接所属的 I/O 线程访问。
+struct ConnectionState {
+    HttpContext parser;
+    muduo::net::TimerId timeout;
+};
+
+using Connection = muduo::net::TcpConnectionPtr;
+
+ConnectionState* stateOf(const Connection& conn) {
+    // getMutableContext() 获取 boost::any 容器的可修改指针，any_cast 取出其中的连接状态指针。
+    return boost::any_cast<ConnectionState>(conn->getMutableContext());
 }
+
+void armTimeout(const Connection& conn, ConnectionState& state, double seconds) {
+    auto* loop = conn->getLoop();
+    loop->cancel(state.timeout);//取消之前的定时任务
+    state.timeout = loop->runAfter(seconds, [weak = std::weak_ptr<muduo::net::TcpConnection>(conn)] {
+        if (auto active = weak.lock()) active->forceClose();
+    });
+}
+
+}//namespace
 
 // Muduo 的 2 个 I/O 线程
 //     负责连接、收发数据、解析请求
 //               ↓ 提交任务
 // TaskExecutor 的业务线程（数量可配置）
 //     负责中间件、路由和业务处理
-HttpServer::HttpServer(
-    muduo::net::EventLoop* loop,
-    unsigned short port
-):executor_(configuredSize("AI_HTTP_WORKERS", 16, 128),
-           configuredSize("AI_HTTP_QUEUE_LIMIT", 128, 4096))
- ,server_(
-    loop,
-    muduo::net::InetAddress("127.0.0.1",port),
-    "AiHttp"
-){
-     server_.setThreadNum(2);
-     server_.setConnectionCallback(
-        std::bind(
-            &HttpServer::onConnection,
-            this,
-            std::placeholders::_1
-        )
-    );
+HttpServer::HttpServer(muduo::net::EventLoop* loop,unsigned short port)
+    :idleSeconds_(configuredSize("AI_HTTP_IDLE_SECONDS", 30, 3600)),
+     dispatcher_(configuredSize("AI_HTTP_WORKERS", 16, 128),configuredSize("AI_HTTP_QUEUE_LIMIT", 128, 4096))
+    ,server_(loop,muduo::net::InetAddress("127.0.0.1",port),"AiHttp"){
 
-    server_.setMessageCallback(
-        std::bind(
-            &HttpServer::onMessage,
-            this,
-            std::placeholders::_1,
-            std::placeholders::_2,
-            std::placeholders::_3
-        )
-    );
+    server_.setThreadNum(2);
+    server_.setConnectionCallback(std::bind(&HttpServer::onConnection,this,std::placeholders::_1));
+    server_.setMessageCallback(std::bind(&HttpServer::onMessage,this,std::placeholders::_1,std::placeholders::_2,std::placeholders::_3));
 }
 
 HttpServer::~HttpServer() {
-    executor_.stop();
+    dispatcher_.stop();
 }
 
-void HttpServer::addRoute(
-    const std::string& method,
-    const std::string& path,
-    Router::Handler handler
-){
-    router_.addRoute(
-        method,
-        path,
-        std::move(handler)
-    );
+void HttpServer::addRoute(const std::string& method,const std::string& path,Router::Handler handler){
+    dispatcher_.addRoute(method,path,std::move(handler));
 }
 
 void HttpServer::addMiddleware(std::shared_ptr<Middleware> middleware){
-    middlewareChain_.add(std::move(middleware));
+    dispatcher_.addMiddleware(std::move(middleware));
 }
 
 void HttpServer::start() {
     server_.start();
 }
 
-void HttpServer::onConnection(
-    const muduo::net::TcpConnectionPtr& conn
-) {
+void HttpServer::onConnection(const Connection& conn) {//在连接和断开时都会调用连接回调
     if (conn->connected()) {
-        conn->setContext(HttpContext{});
+        conn->setContext(ConnectionState{});
+        armTimeout(conn, *stateOf(conn), idleSeconds_);
+    } else if (auto* state = stateOf(conn)) {//连接断开并且是当前状态
+        conn->getLoop()->cancel(state->timeout);
     }
 }
 
-void HttpServer::onMessage(
-    const muduo::net::TcpConnectionPtr& conn,
-    muduo::net::Buffer* buffer,
-    muduo::Timestamp
-) {
+void HttpServer::onMessage(const Connection& conn, muduo::net::Buffer* buffer, muduo::Timestamp) {
     if (!conn->connected()) {
-        // 响应关闭阶段忽略额外数据，避免输入缓冲区持续增长。
         buffer->retrieveAll();
         return;
     }
+    readRequest(conn, buffer);
+}
 
-    auto* context = boost::any_cast<HttpContext>(
-        conn->getMutableContext()
-    );
-
-    if (!context) {
-        sendResponse(
-            conn,
-            HttpResponse(
-                500,
-                "Internal Server Error",
-                R"({"error":"missing context"})"
-            )
-        );
-
+void HttpServer::readRequest(const Connection& conn, muduo::net::Buffer* buffer) {
+    auto* state = stateOf(conn);
+    if (!state) {
+        HttpResponseWriter::sendError(conn, HttpResponse(500, "Internal Server Error", R"({"error":"missing context"})"));
         return;
     }
 
-    if (context->handled()) {
-        // 响应之后可能收到客户端的额外数据；不要把它当成第二个请求。
-        buffer->retrieveAll();
-        return;
-    }
-
-    const auto result = context->parse(buffer);
-
+    auto& parser = state->parser;
+    const auto result = parser.parse(buffer);
     if (result == HttpContext::Result::NeedMore) {
-        return;
-    }
-
-    if (result == HttpContext::Result::Error) {
-        context->markHandled();
-        buffer->retrieveAll();
-        sendResponse(
-            conn,
-            HttpResponse(
-                context->errorStatus(),
-                context->errorReason(),
-                context->errorBody()
-            )
-        );
-
-        return;
-    }
-
-    // 当前框架仍然是一个连接处理一个请求。
-    // 先标记，确保连接恢复读取后不会重复执行同一请求。
-    context->markHandled();
-    buffer->retrieveAll();
-    // 业务处理期间暂停读取，响应后重新监听对端关闭。
-    conn->stopRead();
-
-    // 请求属于连接上的 HttpContext。
-    // 工作线程异步执行，所以这里复制一份。
-    const HttpRequest request = context->request();
-
-    const bool accepted = executor_.trySubmit(//提交任务
-        [this, conn, request] {
-            HttpResponse response(
-                500,
-                "Internal Server Error",
-                R"({"error":"request failed"})"
-            );
-
-            try {
-                response = middlewareChain_.process(//中间件处理+路由
-                    request,
-                    [this](const HttpRequest& req) {
-                        return router_.route(req);
-                    }
-                );
-            } catch (...) {
-                // 保留默认的 500 响应。
-            }
-
-            if (response.stream()) {
-                sendStream(conn, response);
-                return;
-            }
-            const std::string data = response.serialize();
-
-            // 回到连接所属的 I/O 线程发送响应。
-            conn->getLoop()->queueInLoop(
-                [conn, data] {
-                    if (conn->connected()) {
-                        conn->send(data);
-                        conn->shutdown();
-                        // shutdown 只关闭写方向，仍需接收对端 FIN 以释放 socket。
-                        conn->startRead();
-                        // 对端迟迟不关闭时，避免连接永久占用描述符。
-                        conn->forceCloseWithDelay(10.0);
-                    }
-                }
-            );
-        }
-    );
-
-    if (!accepted) {
-        // 等待队列已满或执行器正在停止。
-        sendResponse(
-            conn,
-            HttpResponse(
-                503,
-                "Service Unavailable",
-                R"({"error":"server busy"})"
-            )
-        );
-    }
-    
-}
-
-void HttpServer::sendStream(const muduo::net::TcpConnectionPtr& conn, const HttpResponse& response) {
-    auto* loop = conn->getLoop();
-    loop->queueInLoop([conn, headers = response.serialize()] {
-        if (!conn->connected()) return;
-        conn->send(headers);
+        armTimeout(conn, *state, idleSeconds_);
         conn->startRead();
-    });
-    bool completed = false;
-    try {
-        response.stream()([conn, loop](const std::string& data) {
-            if (data.empty()) return;
-            char size[2 * sizeof(std::size_t)];
-            const auto encoded = std::to_chars(size, size + sizeof(size), data.size(), 16);
-            std::string chunk(size, encoded.ptr);
-            chunk += "\r\n" + data + "\r\n";
-            loop->queueInLoop([conn, chunk = std::move(chunk)] {
-                if (conn->connected()) conn->send(chunk);
-            });
-        });
-        completed = true;
-    } catch (...) {
+        return;
     }
-    loop->queueInLoop([conn, completed] {
-        if (!conn->connected()) return;
-        if (completed) conn->send("0\r\n\r\n");
-        conn->shutdown();
-        conn->forceCloseWithDelay(10.0);
-    });
+
+    conn->getLoop()->cancel(state->timeout);
+    if (result == HttpContext::Result::Error) {
+        HttpResponseWriter::sendError(conn, HttpResponse(
+            parser.errorStatus(), parser.errorReason(), parser.errorBody()));
+        return;
+    }
+
+    // 暂停这一条连接的读取。后续请求的原始字节留在输入缓冲区。
+    conn->stopRead();
+    dispatch(conn, parser.request(), parser.keepAlive());
 }
 
-void HttpServer::sendResponse(
-    const muduo::net::TcpConnectionPtr& conn,
-    const HttpResponse& response
-) {
-    conn->send(response.serialize());
+void HttpServer::dispatch(const Connection& conn, const HttpRequest& request, bool keepAlive) {
+    const bool headOnly = request.method() == "HEAD";
 
-    // 本批仍然是一条连接只处理一次请求。
-    conn->shutdown();
+    const auto reply = [this, conn, headOnly, keepAlive](const HttpResponse& response) {
+        HttpResponseWriter::write(conn, response, keepAlive, headOnly, [this](const Connection& ready) { onResponseSent(ready); });
+    };
+    if (!dispatcher_.submit(request, reply)) {
+        HttpResponseWriter::sendError(conn, HttpResponse(503, "Service Unavailable", R"({"error":"server busy"})"));
+    }
+}
+//响应结束后的处理
+void HttpServer::onResponseSent(const Connection& conn) {//next函数的实例
+    auto& state = *stateOf(conn);
+    // 慢客户端有待写数据时先等输出缓冲区排空，防止积压更多响应。
+    if (conn->outputBuffer()->readableBytes() != 0) {
+        armTimeout(conn, state, idleSeconds_);
+        conn->setWriteCompleteCallback([this](const Connection& ready) {
+            ready->setWriteCompleteCallback({});//写完成回调为空
+            if (ready->connected()) onResponseSent(ready);
+        });
+        return;
+    }
+
+    state.parser = HttpContext{};
+    // 已经读入的字节不会再次触发网络读事件，优先解析缓冲区中的下一条请求。
+    auto* buffer = conn->inputBuffer();
+    if (buffer->readableBytes() != 0) {
+        readRequest(conn, buffer);
+        return;
+    }
+    armTimeout(conn, state, idleSeconds_);
     conn->startRead();
-    conn->forceCloseWithDelay(10.0);
 }

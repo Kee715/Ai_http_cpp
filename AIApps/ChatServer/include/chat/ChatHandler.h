@@ -5,12 +5,15 @@
 #include "chat/ChatSessionManager.h"
 #include "tools/ToolRegistry.h"
 
-#include <memory>
+#include "chat/GenerationQueue.h"
+#include "chat/ContextSummaries.h"
 #include <mutex>
-#include <unordered_map>
+
 
 class ChatHandler{
 public:
+    ~ChatHandler() { drain(); }
+    void drain() { generations_.drain(); background_.drain(); }
     HttpResponse createSession(const HttpRequest& request,const std::string& username);
 
     HttpResponse listSessions(const HttpRequest& request,const std::string& username);
@@ -19,7 +22,6 @@ public:
 
     HttpResponse history(const HttpRequest& request,const std::string& username);
 
-    HttpResponse clear(const HttpRequest& request,const std::string& username);
     HttpResponse remove(const HttpRequest& request, const std::string& username);
 
     HttpResponse getModelSettings(const HttpRequest& request,const std::string& username);
@@ -31,15 +33,23 @@ public:
     HttpResponse discoverModels(const HttpRequest&, const std::string& username);
     
 private:
-    void sendReply(const std::string& sessionId, const std::string& text,
-                   const std::string& username, const HttpResponse::StreamWriter& write);
-    // 取得单会话互斥量，弱引用避免已完成会话的锁永久占用内存。
-    std::shared_ptr<std::mutex> sessionMutex(const std::string& id);
-    std::mutex stateMutex_;
-    std::mutex sessionLocksMutex_;
-    std::unordered_map<std::string, std::weak_ptr<std::mutex>> sessionLocks_;
+    struct Generation {
+        std::string sessionId;
+        std::string text;
+        std::string username;
+        HttpResponse::StreamWriter write;
+    };
+    
+    boost::asio::awaitable<void> sendReply(const Generation& job);
 
+    void scheduleTitle(const std::string& sessionId, const std::string& username,
+                       const UserModelConfig& config);
+
+    std::mutex stateMutex_;
     ChatSessionManager sessions_;
 
     ToolRegistry tools_;
+    GenerationQueue background_{1, 4};//生成标题，压缩历史摘要
+    ContextSummaries summaries_{background_, sessions_};
+    GenerationQueue generations_{4, 128};//生成用户回答
 };

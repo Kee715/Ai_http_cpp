@@ -20,9 +20,8 @@ public:
 
     Result parse(muduo::net::Buffer* buffer);
 
-    // 一个连接只提交一次请求；再次收到的数据只清理，不重复分发。
-    bool handled() const { return handled_; }
-    void markHandled() { handled_ = true; }
+    // HTTP/1.1 默认复用。任意 Connection 字段出现 close 后都不再复用。
+    bool keepAlive() const { return keepAlive_; }
     // 仅在 parse() 返回 Complete 后才能取得完整请求。
     const HttpRequest& request() const;
     int errorStatus()const{return errorStatus_;}
@@ -45,7 +44,7 @@ private:
     bool parseHeader(const std::string& line);//解析一行请求头
 
     State state_ = State::RequestLine;//state初始状态，解析请求行
-    bool handled_ = false;
+    bool keepAlive_ = true;
 
     HttpRequest request_;
 

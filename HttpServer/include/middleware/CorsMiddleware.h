@@ -14,5 +14,5 @@ public:
     //对允许的来源添加CORS响应头
     void after(const HttpRequest& request,HttpResponse& response)override;
 private:
-    std::string allowOrigin_;
+    std::string allowOrigin_;//允许网页来源
 };

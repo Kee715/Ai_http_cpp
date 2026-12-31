@@ -6,6 +6,8 @@ add_library(http_framework STATIC
     src/http/HttpRequest.cpp
     src/http/HttpContext.cpp
     src/http/HttpResponse.cpp
+    src/http/HttpDispatcher.cpp
+    src/http/HttpResponseWriter.cpp
     src/http/HttpServer.cpp
     src/router/Router.cpp
     src/middleware/MiddlewareChain.cpp

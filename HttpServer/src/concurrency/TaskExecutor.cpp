@@ -2,11 +2,9 @@
 
 #include <stdexcept>
 #include <utility>
-
-TaskExecutor::TaskExecutor(
-    std::size_t workerCount,//工作线程数量
-    std::size_t queueLimit//排队限制
-):queueLimit_(queueLimit){
+//工作线程数量，排队限制
+TaskExecutor::TaskExecutor(std::size_t workerCount,std::size_t queueLimit)
+    :queueLimit_(queueLimit){
     if(workerCount ==0 || queueLimit ==0){
         throw std::invalid_argument("invalid executor size");
     }
@@ -67,7 +65,7 @@ void TaskExecutor::runWorker(){
                 return stopping_ || !tasks_.empty();//返回true，就可以工作了
             });
 
-            if(tasks_.empty()){//队列为空了，被别人取走了返回。
+            if(tasks_.empty()){// 线程池正在停止，并且剩余任务已经处理完毕，退出工作线程。
                 return ;
             }
 

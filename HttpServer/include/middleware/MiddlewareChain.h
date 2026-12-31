@@ -13,10 +13,7 @@ public:
     
     //执行完整中间件和路由流程
     //before按注册顺序执行，after按照相反顺序执行
-    HttpResponse process(
-        const HttpRequest& request,
-        const std::function<HttpResponse(const HttpRequest&)>& route
-    )const;
+    HttpResponse process(const HttpRequest& request,const std::function<HttpResponse(const HttpRequest&)>& route)const;
 
 private:
     std::vector<std::shared_ptr<Middleware>> middlewares_;

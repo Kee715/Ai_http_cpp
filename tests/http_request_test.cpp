@@ -30,9 +30,9 @@ void checkFragmentedRequest() {
     require(context.parse(&buffer) == Result::Complete, "complete body");
     const auto& request = context.request();
     require(request.path() == "/chat/stream" && request.query() == "lang=zh", "request target");
-    require(request.getHeader("X-TEST") == "Foo  Bar", "header case or whitespace");
-    require(request.getCookie("auth_session") == "AbC==", "cookie value changed");
-    require(request.getCookie("AUTH_SESSION").empty(), "cookie name must be case sensitive");
+    require(request.header("X-TEST") == "Foo  Bar", "header case or whitespace");
+    require(request.cookie("auth_session") == "AbC==", "cookie value changed");
+    require(request.cookie("AUTH_SESSION").empty(), "cookie name must be case sensitive");
     require(request.body() == " Hi \n" && buffer.readableBytes() == 5, "body bytes changed");
 }
 
@@ -44,9 +44,9 @@ void checkQuery() {
     require(context.parse(&buffer) == Result::Complete, "query rejected");
     const auto& req = context.request();
     require(req.query() == raw && req.path() == "/items", "query or path changed");
-    require(req.getQueryParam("tag") == "c++" && req.queryParams().at("tag").at(1) == "two words",
+    require(req.queryParam("tag") == "c++" && req.queryParams().at("tag").at(1) == "two words",
             "query encoding or duplicate order");
-    require(req.getQueryParam("name") == "中&==x", "escaped delimiter or UTF-8 decoded incorrectly");
+    require(req.queryParam("name") == "中&==x", "escaped delimiter or UTF-8 decoded incorrectly");
     require(req.queryParams().at("flag").front().empty() && req.queryParams().at("empty").front().empty()
             && !req.queryParams().count("missing"), "empty query value lost");
 }

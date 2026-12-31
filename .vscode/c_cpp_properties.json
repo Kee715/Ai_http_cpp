@@ -5,8 +5,7 @@
             "includePath": [
                 "${workspaceFolder}/**",
                 "${workspaceFolder}/HttpServer/include",
-                "${workspaceFolder}/AIApps/ChatServer/include",
-                "${workspaceFolder}/.deps/include"
+                "${workspaceFolder}/AIApps/ChatServer/include"
             ],
             "defines": [],
             "compilerPath": "/usr/bin/gcc",

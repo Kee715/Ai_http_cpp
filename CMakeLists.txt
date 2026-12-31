@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(BUILD_QT_CLIENT "Build the Qt desktop client" ON)
-option(BUILD_SERVER "Build the HTTP server and server tools" ON)
+option(BUILD_SERVER "Build the HTTP server" ON)
 
 # 子目录负责各自的目标，产物仍放在构建根目录，兼容已有启动命令。
 if(NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)

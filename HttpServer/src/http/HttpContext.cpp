@@ -69,6 +69,16 @@ bool HttpContext::parseHeader(const std::string& line) {
         if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
     }
 
+    if (name == "connection") {
+        std::string_view options = value;
+        while (!options.empty()) {
+            const auto comma = options.find(',');
+            const auto token = httpSyntax::trim(options.substr(0, comma));
+            if (httpSyntax::lower(token) == "close") keepAlive_ = false;
+            if (comma == std::string_view::npos) break;
+            options.remove_prefix(comma + 1);
+        }
+    }
     if (name == "transfer-encoding") return false;
     if (name == "content-length") {
         if (hasContentLength_ || value.empty() ||

@@ -49,6 +49,7 @@ HttpRequest::Fields parseCookies(std::string_view value) {//value:theme=dark; au
     }
     return cookies;
 }
+
 //Content-Type, Authorization, X-Request-ID
 std::optional<std::vector<std::string>> parseHeaderNames(std::string_view value) {//解析请求头
     std::vector<std::string> names;
@@ -66,6 +67,21 @@ std::optional<std::vector<std::string>> parseHeaderNames(std::string_view value)
 
 } // namespace
 
+
+void HttpRequest::storeHeader(std::string name, std::string value) {//存储请求头
+    if (name == "cookie") {
+        cookies_ = parseCookies(value);//解析cookie
+    } else if (name == "access-control-request-headers") {//值本身就是一个请求投列表
+        // 多行声明属于同一份列表，后面的行不能覆盖前面的请求头名称。
+        const auto previous = headers_.find(name);
+        if (previous != headers_.end())
+            value = previous->second + ", " + value;//末尾拼接
+        requestedHeaderNames_ = parseHeaderNames(value);
+    }
+    headers_.insert_or_assign(std::move(name), std::move(value));
+}
+
+// page=2&limit=20
 bool HttpRequest::storeQuery(std::string_view query) {
     query_ = query;
     while (!query.empty()) {
@@ -85,29 +101,16 @@ bool HttpRequest::storeQuery(std::string_view query) {
     return true;
 }
 
-const std::string& HttpRequest::getQueryParam(const std::string& name) const {
+const std::string& HttpRequest::queryParam(const std::string& name) const {
     static const std::string empty;
     const auto it = queryParams_.find(name);
     return it == queryParams_.end() ? empty : it->second.front();
 }
 
-void HttpRequest::storeHeader(std::string name, std::string value) {//存储请求头
-    if (name == "cookie") {
-        cookies_ = parseCookies(value);//解析cookie
-    } else if (name == "access-control-request-headers") {//值本身就是一个请求投列表
-        // 多行声明属于同一份列表，后面的行不能覆盖前面的请求头名称。
-        const auto previous = headers_.find(name);
-        if (previous != headers_.end())
-            value = previous->second + ", " + value;//末尾拼接
-        requestedHeaderNames_ = parseHeaderNames(value);
-    }
-    headers_.insert_or_assign(std::move(name), std::move(value));
-}
-
-const std::string& HttpRequest::getHeader(const std::string& name) const {//获取请求头
+const std::string& HttpRequest::header(const std::string& name) const {
     return lookup(headers_, httpSyntax::lower(name));
 }
 
-const std::string& HttpRequest::getCookie(const std::string& name) const {//根据名字获取cookie
+const std::string& HttpRequest::cookie(const std::string& name) const {
     return lookup(cookies_, name);
 }

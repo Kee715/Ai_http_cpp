@@ -18,14 +18,14 @@ public:
     const std::string& query() const { return query_; } // 问号之后的原始查询字符串
     const QueryParams& queryParams() const { return queryParams_; }
     // 返回第一个解码后的值；要区分缺失、空值或重复参数，使用 queryParams()。
-    const std::string& getQueryParam(const std::string& name) const;
+    const std::string& queryParam(const std::string& name) const;
     const std::string& body() const { return body_; }
     const Fields& pathParams() const { return pathParams_; } // 参数名 → 路径中的值
     const Fields& headers() const { return headers_; }
 
     // 请求头名称忽略大小写，Cookie 名称区分大小写。缺失时返回空字符串。
-    const std::string& getHeader(const std::string& name) const;
-    const std::string& getCookie(const std::string& name) const;
+    const std::string& header(const std::string& name) const;
+    const std::string& cookie(const std::string& name) const;
 
     // 预检请求声明的头名称。未指定时列表为空，格式错误时为 nullopt。
     const std::optional<std::vector<std::string>>& requestedHeaderNames() const {
@@ -37,6 +37,7 @@ private:
     friend class Router;
     HttpRequest() = default;
 
+    //为友元类提供了函数使用
     void storeHeader(std::string name, std::string value);
     bool storeQuery(std::string_view query);
 

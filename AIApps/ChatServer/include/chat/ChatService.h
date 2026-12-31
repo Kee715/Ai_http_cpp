@@ -1,5 +1,8 @@
 #pragma once
 
+#include <utility>
+#include <boost/asio/awaitable.hpp>
+
 #include "model/AIClient.h"
 #include "model/UserModelConfig.h"
 #include <stdexcept>
@@ -14,11 +17,13 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+struct ChatSession;
+
 class ChatService {
 public:
     explicit ChatService(const std::string& username);
-    std::string ask(const std::vector<ChatMessage>& history, const ToolRegistry& tools,
-                    const ModelTextSink& onText) const;
+    const UserModelConfig* model() const { return configured_ ? &config_ : nullptr; }
+    boost::asio::awaitable<std::string> ask(const ChatSession& session, const ToolRegistry& tools,const ModelTextSink& onText) const;
 private:
     UserModelConfig config_;
     bool configured_ = false;

@@ -53,7 +53,7 @@ void HttpResponse::setCookie(const std::string& cookie){//若存在换行符，�
     cookie_ = cookie;
 }
 
-std::string HttpResponse::serialize()const{//把响应转化为http报文
+std::string HttpResponse::serialize(bool keepAlive, bool headOnly) const{//把响应转化为string完整的http报文
     std::string response;
     //状态行
     response +=
@@ -62,12 +62,12 @@ std::string HttpResponse::serialize()const{//把响应转化为http报文
     //响应头
     response += "Content-Type: "+contentType_+"\r\n";
 
-    if (stream_) 
-        response += "Transfer-Encoding: chunked\r\n";//表示正文分块传输
-    else 
-        response += "Content-Length: " + std::to_string(body_.size()) + "\r\n";
-    
-    response += "Connection: close\r\n";
+    const bool bodyAllowed = status_ >= 200 && status_ != 204 && status_ != 304;
+    if (bodyAllowed) {
+        if (stream_) response += "Transfer-Encoding: chunked\r\n";
+        else response += "Content-Length: " + std::to_string(body_.size()) + "\r\n";
+    }
+    response += keepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
 
     if(!cookie_.empty()){
         response += "Set-Cookie: "+cookie_ +"\r\n";
@@ -79,7 +79,7 @@ std::string HttpResponse::serialize()const{//把响应转化为http报文
 
     response +="\r\n";
 
-    if (!stream_) response += body_;//针对流式输出，不加响应体
+    if (bodyAllowed && !headOnly && !stream_) response += body_;//针对流式输出，不加响应体
 
     return response;
 }
@@ -92,6 +92,5 @@ void HttpResponse::setContentType(const std::string& contentType){
     if(contentType.empty()||contentType.find_first_of("\r\n")!=std::string::npos){
         throw std::invalid_argument("invalid content type");
     }
-
     contentType_ = contentType;
 }
